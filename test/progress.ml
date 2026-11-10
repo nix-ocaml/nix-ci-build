@@ -97,9 +97,11 @@ let tests test =
          "request_wait"
          (`Assoc [ "reason", str reason; "barrier", str "request-wait" ]);
        let elapsed = ref 0. in
+       let observed = ref `Null in
        let during () =
          let s = observe_snapshot f (fun s -> list "waits" s <> []) in
          let wait = one (list "waits" s) in
+         observed := wait;
          expect wait "reason" (str reason);
          expect wait "drvs" (strings [ app.drv ]);
          elapsed := number "seconds" wait;
@@ -117,6 +119,15 @@ let tests test =
        let start = one (reports f "request-wait") in
        let stop = one (reports f "request-wait-ended") in
        expect stop "requestId" (member "requestId" start);
+       expect start "id" (member "id" !observed);
+       expect stop "id" (member "id" !observed);
+       check (string "id" start <> "") "Missing wait identity";
+       Interactive_reports.close
+         (number "time" start)
+         (number "startedAt" !observed);
+       Interactive_reports.close
+         (number "seconds" stop)
+         (number "time" stop -. number "time" start);
        expect stop "drvs" (strings [ app.drv ]);
        check (number "seconds" stop >= !elapsed) "Wait time decreased");
 

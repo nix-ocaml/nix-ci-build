@@ -48,6 +48,7 @@ let tests test =
            "Inconsistent elapsed time")
       derivations;
     includes (all_logs f) message;
+    Interactive_reports.html f;
     check (Sys.file_exists f.summary) "Missing cancellation summary");
 
   test "actions_sigint_stops_builds_and_finishes_queued_uploads" (fun f ->
@@ -114,4 +115,29 @@ let tests test =
     let uploads = list "uploads" s in
     check (List.length uploads = 4) "Lost admitted uploads";
     List.iter (fun u -> expect u "state" (str "cancelled")) uploads;
+    let started = ref [] in
+    List.iter
+      (fun u ->
+         check
+           (number "queuedAt" u <= number "finishedAt" u
+           && number "finishedAt" u <= number "finishedAt" (member "context" s)
+           )
+           "Invalid cancelled upload interval";
+         if member "startedAt" u = `Null
+         then check (number "seconds" u = 0.) "Queued upload has elapsed time"
+         else (
+           started := string "path" u :: !started;
+           check
+             (number "queuedAt" u <= number "startedAt" u
+             && number "startedAt" u <= number "finishedAt" u)
+             "Invalid started upload interval";
+           Interactive_reports.close
+             (number "seconds" u)
+             (number "finishedAt" u -. number "startedAt" u)))
+      uploads;
+    check
+      (!started <> [] && List.length !started < 4)
+      "Expected both started and queued uploads";
+    equal_paths (List.map (string "path") (reports f "upload-start")) !started;
+    Interactive_reports.html f;
     check (Sys.file_exists f.summary) "Missing cancellation summary")

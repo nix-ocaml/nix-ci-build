@@ -52,12 +52,14 @@
                 fileset = fs.unions [
                   ./bin
                   ./lib
+                  ./report
                   ./test
                   ./dune-project
                   ./nix-ci-build.opam
                 ];
               };
             nativeBuildInputs = [ makeWrapper ];
+            nativeCheckInputs = [ pkgs.nodejs ];
             doCheck = true;
             buildInputs = [ nix-eval-jobs ];
             propagatedBuildInputs = with ocamlPackages; [
