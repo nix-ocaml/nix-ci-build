@@ -57,7 +57,7 @@
                   ./nix-ci-build.opam
                 ];
               };
-            nativeBuildInputs = [ makeWrapper ];
+            nativeBuildInputs = [ makeWrapper pkgs.python3 ];
             doCheck = true;
             buildInputs = [ nix-eval-jobs ];
             propagatedBuildInputs = with ocamlPackages; [
