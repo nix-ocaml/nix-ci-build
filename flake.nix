@@ -80,6 +80,7 @@
           nativeBuildInputs = [
             pkgs.actionlint
             pkgs.nodejs_24
+            pkgs.ngrok
           ]
           ++ (with pkgs.ocamlPackages; [
             merlin
