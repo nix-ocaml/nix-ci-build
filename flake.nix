@@ -79,6 +79,7 @@
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
           nativeBuildInputs = [
             pkgs.actionlint
+            pkgs.nodejs_24
           ]
           ++ (with pkgs.ocamlPackages; [
             merlin
