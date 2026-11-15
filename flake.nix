@@ -51,6 +51,7 @@
                 root = ./.;
                 fileset = fs.unions [
                   ./bin
+                  ./ci
                   ./lib
                   ./test
                   ./dune-project
@@ -77,10 +78,13 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
-          nativeBuildInputs = with pkgs.ocamlPackages; [
+          nativeBuildInputs = [
+            pkgs.actionlint
+          ]
+          ++ (with pkgs.ocamlPackages; [
             merlin
             ocamlformat
-          ];
+          ]);
         };
       });
     };
