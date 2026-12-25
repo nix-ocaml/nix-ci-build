@@ -48,13 +48,76 @@ type activity =
   ; mutable tail : string list
   }
 
-type upload =
-  { path : string
-  ; mutable state : string
-  ; mutable seconds : float
-  ; mutable error : string option
-  ; log : string
-  }
+module Upload = struct
+  type state =
+    | Queued
+    | Uploading
+    | Uploaded
+    | Failed of string
+    | Cancelled
+
+  type t =
+    { path : string
+    ; log : string
+    ; mutable state : state
+    ; mutable seconds : float
+    }
+
+  let pending u =
+    match u.state with
+    | Queued | Uploading -> true
+    | Uploaded | Failed _ | Cancelled -> false
+
+  let state_json = function
+    | Queued -> `String "queued"
+    | Uploading -> `String "uploading"
+    | Uploaded -> `String "uploaded"
+    | Failed _ -> `String "failed"
+    | Cancelled -> `String "cancelled"
+
+  let to_json u =
+    `Assoc
+      [ "path", `String u.path
+      ; "state", state_json u.state
+      ; "seconds", `Float u.seconds
+      ; ( "error"
+        , match u.state with Failed message -> `String message | _ -> `Null )
+      ; "logPath", `String u.log
+      ]
+end
+
+module Status = struct
+  type outcome =
+    | Planned
+    | Success
+    | Failed of string option
+    | Cancelled
+
+  type t =
+    | Evaluating
+    | Planning
+    | Building
+    | Finished of outcome
+
+  let to_json = function
+    | Evaluating -> `String "evaluating"
+    | Planning -> `String "planning"
+    | Building -> `String "building"
+    | Finished Planned -> `String "planned"
+    | Finished Success -> `String "success"
+    | Finished (Failed _) -> `String "failed"
+    | Finished Cancelled -> `String "cancelled"
+
+  let exit_code = function
+    | Planned | Success -> 0
+    | Failed _ -> 1
+    | Cancelled -> 130
+end
+
+type shutdown =
+  | Running
+  | Drain_uploads
+  | Stop
 
 type cache_import =
   { drv_path : string
@@ -79,7 +142,7 @@ type state =
   ; report : Report.t
   ; jobs : (string, job) Hashtbl.t
   ; activities : (string, activity) Hashtbl.t
-  ; uploads : (string, upload) Hashtbl.t
+  ; uploads : (string, Upload.t) Hashtbl.t
   ; cache_reuse : (string, cache_import) Hashtbl.t
   ; waits : (string, string * string list * string * float) Hashtbl.t
   ; available : (string, Plan.availability) Hashtbl.t
@@ -87,6 +150,7 @@ type state =
   ; mutable generation : int
   ; failures : (string, Yojson.Safe.t) Hashtbl.t
   ; candidates : (string, unit) Hashtbl.t
+  ; candidate_queue : string option Eio.Stream.t
   ; attribution : (string, string list) Hashtbl.t
   ; output_producers : (string, string) Hashtbl.t
   ; mutable graph : Plan.t
@@ -97,15 +161,12 @@ type state =
   ; mutable eval_attrs : int
   ; mutable eval_errors : Yojson.Safe.t list
   ; mutable eval_complete : bool
-  ; mutable status : string
-  ; mutable fatal : string option
+  ; mutable status : Status.t
+  ; mutable shutdown : shutdown
   ; mutable warnings : string list
-  ; mutable builds_done : bool
   ; mutable last_checkpoint : float
   ; gc_dir : string
   }
-
-exception Cancelled
 
 let now = Unix.gettimeofday
 let values table = Hashtbl.to_seq_values table |> List.of_seq
@@ -328,7 +389,7 @@ let snapshot t =
   `Assoc
     [ "schemaVersion", `Int 1
     ; "context", `Assoc (("elapsedSeconds", `Float elapsed) :: t.context)
-    ; "status", `String t.status
+    ; "status", Status.to_json t.status
     ; ( "evaluation"
       , `Assoc
           [ "attrs", `Int t.eval_attrs
@@ -370,21 +431,15 @@ let snapshot t =
               ; "startedAt", `Float started
               ; "seconds", `Float (now () -. started)
               ])) )
-    ; ( "uploads"
-      , `List
-          (List.map (values t.uploads) ~f:(fun u ->
-             `Assoc
-               [ "path", `String u.path
-               ; "state", `String u.state
-               ; "seconds", `Float u.seconds
-               ; "error", Json.optional Json.str u.error
-               ; "logPath", `String u.log
-               ])) )
+    ; "uploads", `List (List.map (values t.uploads) ~f:Upload.to_json)
     ; "plan", t.plan
     ; "planDiff", t.diff
     ; "rootFailures", `List (values t.failures)
     ; "warnings", Json.strs (List.rev t.warnings)
-    ; "error", Json.optional Json.str t.fatal
+    ; ( "error"
+      , match t.status with
+        | Finished (Failed (Some message)) -> `String message
+        | _ -> `Null )
     ]
 
 let checkpoint t =
@@ -419,10 +474,17 @@ let transition t (j : job) state =
     ];
   checkpoint t
 
+(* Never block Nix's stderr reader on cache uploads. Keep at most one pending
+   check per derivation, allowing a new check when more outputs appear. *)
+let queue_candidate t drv =
+  if t.shutdown = Running && not (Hashtbl.mem t.candidates drv)
+  then (
+    Hashtbl.add t.candidates drv ();
+    Eio.Stream.add t.candidate_queue (Some drv))
+
 let skip_cached t (j : job) ~is_local =
   j.cache <- (if is_local then "local" else "cached");
-  if is_local && t.config.copy_to <> None
-  then Hashtbl.replace t.candidates j.edge.drv_path ();
+  if is_local && t.config.copy_to <> None then queue_candidate t j.edge.drv_path;
   transition t j "cached"
 
 let pending_roots t =
@@ -991,7 +1053,7 @@ let run_build t process_mgr clock batch =
                a.seconds <- a.seconds +. duration a.active_started None;
                a.active_started <- None;
                a.finished <- Some (now ());
-               Hashtbl.replace t.candidates drv ());
+               queue_candidate t drv);
              (* A stopped substitution is finished even if Nix only requested
                 one output of a multi-output derivation. It must not remain an
                 active wait until every unrelated output becomes local. *)
@@ -1042,13 +1104,13 @@ let run_build t process_mgr clock batch =
          let a = get_activity t drv in
          if complete_outputs t { Plan.drv_path = drv; outputs = [ "*" ] } local
          then a.state <- (if a.building then "built" else "cached");
-         Hashtbl.replace t.candidates drv ())
+         queue_candidate t drv)
       observed;
     let unfinished =
       List.filter remaining ~f:(fun j ->
         if complete_outputs t j.edge local
         then (
-          Hashtbl.replace t.candidates j.edge.drv_path ();
+          queue_candidate t j.edge.drv_path;
           transition t j "built";
           false)
         else true)
@@ -1353,8 +1415,7 @@ let scheduler t process_mgr clock stores =
                   (fun () -> run_build t process_mgr clock batch)));
             loop ()
     in
-    loop ());
-  t.builds_done <- true
+    loop ())
 
 let cache_follower t process_mgr clock stores =
   if t.config.cache_refresh > 0. && stores <> []
@@ -1679,153 +1740,206 @@ let cache_follower t process_mgr clock stores =
                 Hashtbl.add attempted n.drv_path ();
                 import ~sw n source paths)))))
     in
-    (* The follower owns only optional queries/imports. Ending the build phase
-       cancels these children without delaying uploads or cancelling a
-       builder. *)
-    Eio.Fiber.first
-      (fun () ->
-         Eio.Switch.run (fun sw ->
-           let rec loop () =
-             Eio.Time.sleep clock interval;
-             (try if !active < 2 then poll ~sw () with
-             | Eio.Cancel.Cancelled _ as exn -> raise exn
-             | exn ->
-               warning t ("Dependency cache refresh: " ^ Printexc.to_string exn));
-             loop ()
-           in
-           loop ()))
-      (fun () ->
-         let rec wait () =
-           if not t.builds_done
-           then (
-             Eio.Time.sleep clock 0.1;
-             wait ())
-         in
-         wait ()))
+    Eio.Switch.run (fun sw ->
+      let rec loop () =
+        Eio.Time.sleep clock interval;
+        (try if !active < 2 then poll ~sw () with
+        | Eio.Cancel.Cancelled _ as exn -> raise exn
+        | exn ->
+          warning t ("Dependency cache refresh: " ^ Printexc.to_string exn));
+        loop ()
+      in
+      loop ()))
 
-let uploader t process_mgr clock =
-  let process_candidate drv =
-    Hashtbl.remove t.candidates drv;
-    let edge = { Plan.drv_path = drv; outputs = [ "*" ] } in
-    let paths = root_paths t edge in
-    refresh_local t process_mgr paths;
-    let a = Hashtbl.find_opt t.activities drv in
-    if complete_outputs t edge local
-    then
-      Option.iter
-        (fun (a : activity) ->
-           a.state <- (if a.building then "built" else "cached"))
-        a;
-    List.iter paths ~f:(fun path ->
-      if
-        local (availability t path)
-        && (not (Hashtbl.mem t.uploads path))
-        && (Hashtbl.mem t.jobs drv
-           || Option.fold ~none:false ~some:(fun a -> a.building) a)
+let upload_root t path =
+  Filename.concat t.gc_dir ("upload-" ^ Filename.basename path)
+
+let finish_upload t (u : Upload.t) result =
+  u.state <-
+    (match result with Ok () -> Uploaded | Error message -> Failed message);
+  event
+    t
+    "upload"
+    [ "path", `String u.path; "state", Upload.state_json u.state ]
+
+let prepare_uploads t process_mgr queue =
+  let enqueue path =
+    let u =
+      { Upload.path
+      ; state = Queued
+      ; seconds = 0.
+      ; log = "logs/upload-" ^ log_basename path ^ ".log"
+      }
+    in
+    match Backend.pin process_mgr ~root:(upload_root t path) path with
+    | () when t.shutdown <> Running -> ()
+    | () ->
+      Eio.Stream.add queue (Some u);
+      Hashtbl.add t.uploads path u;
+      event t "upload-queued" [ "path", `String path ]
+    | exception Failure message ->
+      Hashtbl.add t.uploads path u;
+      finish_upload t u (Error message)
+  in
+  let rec loop () =
+    match Eio.Stream.take t.candidate_queue with
+    | None -> ()
+    | Some drv ->
+      Hashtbl.remove t.candidates drv;
+      let edge = { Plan.drv_path = drv; outputs = [ "*" ] } in
+      let paths = root_paths t edge in
+      refresh_local t process_mgr paths;
+      let activity = Hashtbl.find_opt t.activities drv in
+      if complete_outputs t edge local
       then
         Option.iter
-          (fun _ ->
-             let name = Filename.basename path in
-             let u =
-               { path
-               ; state = "queued"
-               ; seconds = 0.
-               ; error = None
-               ; log = "logs/upload-" ^ log_basename path ^ ".log"
-               }
-             in
-             Hashtbl.add t.uploads path u;
-             match
-               Backend.pin
-                 process_mgr
-                 ~root:(Filename.concat t.gc_dir ("upload-" ^ name))
-                 path
-             with
-             | () -> event t "upload-queued" [ "path", `String path ]
-             | exception Failure message ->
-               u.state <- "failed";
-               u.error <- Some message;
-               event
-                 t
-                 "upload"
-                 [ "path", `String path; "state", `String "failed" ])
-          t.config.copy_to)
-  in
-  (* A fixed pool and bounded admission window, independent of build workers. *)
-  let active = ref 0 in
-  Eio.Switch.run (fun sw ->
-    let rec loop () =
-      let queued =
-        values t.uploads
-        |> List.filter ~f:(fun (u : upload) -> u.state = "queued")
-      in
-      (if List.length queued < 64
-       then
-         match Hashtbl.to_seq_keys t.candidates () with
-         | Seq.Nil -> ()
-         | Seq.Cons (drv, _) -> process_candidate drv);
-      let queued =
-        values t.uploads
-        |> List.filter ~f:(fun (u : upload) -> u.state = "queued")
-      in
-      (match queued, t.config.copy_to with
-      | u :: _, Some destination when !active < 2 ->
-        incr active;
-        u.state <- "uploading";
-        Eio.Fiber.fork ~sw (fun () ->
-          let started = now () in
-          Fun.protect
-            ~finally:(fun () -> decr active)
-            (fun () ->
-               let rec copy attempt =
-                 let r =
-                   Backend.copy
-                     process_mgr
-                     ~append:(attempt > 0)
-                     ~log_path:(full_log t u.log)
-                     ~destination
-                     u.path
-                 in
-                 if
-                   (not (Backend.successful r))
-                   && Backend.transient r.tail
-                   && attempt < t.config.retries
-                 then (
-                   event
-                     t
-                     "upload-retry"
-                     [ "path", `String u.path; "attempt", `Int (attempt + 1) ];
-                   Eio.Time.sleep clock (min 10. (2. ** float_of_int attempt));
-                   copy (attempt + 1))
-                 else r
-               in
-               let result = copy 0 in
-               u.seconds <- now () -. started;
-               u.state <-
-                 (if Backend.successful result then "uploaded" else "failed");
-               if u.state = "failed" then u.error <- Some (Backend.error result);
-               event
-                 t
-                 "upload"
-                 [ "path", `String u.path; "state", `String u.state ];
-               let root =
-                 Filename.concat t.gc_dir ("upload-" ^ Filename.basename u.path)
-               in
-               (try Unix.unlink root with
-               | Unix.Unix_error (Unix.ENOENT, _, _) -> ());
-               checkpoint t))
-      | _ -> ());
+          (fun (a : activity) ->
+             a.state <- (if a.building then "built" else "cached"))
+          activity;
       if
-        t.builds_done
-        && Hashtbl.length t.candidates = 0
-        && queued = []
-        && !active = 0
-      then ()
-      else (
-        Eio.Time.sleep clock 0.05;
-        loop ())
+        Option.is_some t.config.copy_to
+        && (Hashtbl.mem t.jobs drv
+           || Option.fold ~none:false ~some:(fun a -> a.building) activity)
+      then
+        List.iter paths ~f:(fun path ->
+          if
+            t.shutdown = Running
+            && local (availability t path)
+            && not (Hashtbl.mem t.uploads path)
+          then enqueue path);
+      loop ()
+  in
+  loop ()
+
+let copy_upload t process_mgr clock ~destination (u : Upload.t) =
+  let rec copy attempt =
+    let result =
+      Backend.copy
+        process_mgr
+        ~append:(attempt > 0)
+        ~log_path:(full_log t u.log)
+        ~destination
+        u.path
     in
-    loop ())
+    if Backend.successful result
+    then Ok ()
+    else if attempt < t.config.retries && Backend.transient result.tail
+    then (
+      event
+        t
+        "upload-retry"
+        [ "path", `String u.path; "attempt", `Int (attempt + 1) ];
+      Eio.Time.sleep clock (min 10. (2. ** float_of_int attempt));
+      copy (attempt + 1))
+    else Error (Backend.error result)
+  in
+  u.state <- Uploading;
+  let started = now () in
+  let result = copy 0 in
+  u.seconds <- now () -. started;
+  finish_upload t u result;
+  (try Unix.unlink (upload_root t u.path) with
+  | Unix.Unix_error (Unix.ENOENT, _, _) -> ());
+  checkpoint t
+
+let build t process_mgr clock stores ~stopping =
+  let queue = Eio.Stream.create 64 in
+  let schedule () =
+    Eio.Switch.run (fun sw ->
+      (* Only follow other runners' caches while there are builds to help. *)
+      Eio.Fiber.fork_daemon ~sw (fun () ->
+        cache_follower t process_mgr clock stores;
+        `Stop_daemon);
+      scheduler t process_mgr clock stores);
+    Eio.Stream.add t.candidate_queue None
+  in
+  let produce () =
+    Eio.Fiber.both schedule (fun () -> prepare_uploads t process_mgr queue)
+  in
+  match t.config.copy_to with
+  | None -> produce ()
+  | Some destination ->
+    let workers = 2 in
+    let rec worker () =
+      match Eio.Stream.take queue with
+      | None -> ()
+      | Some u ->
+        copy_upload t process_mgr clock ~destination u;
+        worker ()
+    in
+    let feed () =
+      (* Interrupt the producers, keeping the workers and their GC roots alive.
+         End markers follow all previously admitted paths in FIFO order. *)
+      Eio.Fiber.first produce (fun () -> Eio.Promise.await stopping);
+      for _ = 1 to workers do
+        Eio.Stream.add queue None
+      done
+    in
+    Eio.Fiber.all (feed :: List.init ~len:workers ~f:(fun _ -> worker))
+
+let execute t process_mgr clock ~stopping =
+  let config = t.config in
+  t.context <-
+    ("nixVersion", `String (Backend.version process_mgr "nix"))
+    :: ( "nixEvalJobsVersion"
+       , `String (Backend.version process_mgr "nix-eval-jobs") )
+    :: t.context;
+  let evaluation_started = now () in
+  evaluate t process_mgr;
+  t.context <-
+    ("evaluationSeconds", `Float (now () -. evaluation_started)) :: t.context;
+  t.status <- Planning;
+  checkpoint t;
+  let planning_started = now () in
+  let stores =
+    if pending_roots t = [] then [] else Backend.substituters process_mgr
+  in
+  make_plan t process_mgr stores;
+  t.context <-
+    ("planningSeconds", `Float (now () -. planning_started)) :: t.context;
+  if config.dry_run || Option.is_some config.explain
+  then Status.Planned
+  else (
+    t.status <- Building;
+    build t process_mgr clock stores ~stopping;
+    Status.Success)
+
+let run_pipeline t env =
+  let process_mgr = Eio.Stdenv.process_mgr env
+  and clock = Eio.Stdenv.clock env
+  and mono_clock = Eio.Stdenv.mono_clock env in
+  let stopping, stop_builds = Eio.Promise.create () in
+  let rec wait_while state =
+    if t.shutdown = state
+    then (
+      Eio.Time.Mono.sleep mono_clock 0.1;
+      wait_while state)
+  in
+  let cancel () =
+    wait_while Running;
+    if
+      t.shutdown = Drain_uploads
+      && Seq.exists Upload.pending (Hashtbl.to_seq_values t.uploads)
+    then (
+      Eio.Promise.resolve stop_builds ();
+      event t "upload-drain" [];
+      (* Actions escalates to SIGTERM after 7.5s. Reserve time to write the
+         report. *)
+      Eio.Fiber.first
+        (fun () -> Eio.Time.Mono.sleep mono_clock 6.)
+        (fun () -> wait_while Drain_uploads));
+    Status.Cancelled
+  in
+  let rec heartbeat () =
+    Eio.Time.sleep clock t.config.heartbeat;
+    progress t;
+    heartbeat ()
+  in
+  let work () = execute t process_mgr clock ~stopping in
+  match Eio.Fiber.any [ work; heartbeat; cancel ] with
+  | result -> if t.shutdown = Running then result else Status.Cancelled
+  | exception _ when t.shutdown <> Running -> Status.Cancelled
+  | exception exn -> Status.Failed (Some (Printexc.to_string exn))
 
 let run config env =
   Json.mkdir config.report_dir;
@@ -1881,6 +1995,7 @@ let run config env =
     ; generation = 0
     ; failures = Hashtbl.create 32
     ; candidates = Hashtbl.create 128
+    ; candidate_queue = Eio.Stream.create max_int
     ; attribution = Hashtbl.create 256
     ; output_producers = Hashtbl.create 256
     ; graph = Plan.empty
@@ -1891,18 +2006,23 @@ let run config env =
     ; eval_attrs = 0
     ; eval_errors = []
     ; eval_complete = false
-    ; status = "evaluating"
-    ; fatal = None
+    ; status = Status.Evaluating
+    ; shutdown = Running
     ; warnings = []
-    ; builds_done = false
     ; last_checkpoint = 0.
     ; gc_dir
     }
   in
-  let process_mgr = Eio.Stdenv.process_mgr env
-  and clock = Eio.Stdenv.clock env in
-  let interrupted = ref false in
-  let handler = Sys.Signal_handle (fun _ -> interrupted := true) in
+  (* Only record intent in the signal handler. All Eio operations belong in the
+     fibers below. A second interrupt or SIGTERM always stops the drain. *)
+  let handler =
+    Sys.Signal_handle
+      (fun signal ->
+        t.shutdown <-
+          (match t.shutdown with
+          | Running when github_actions && signal = Sys.sigint -> Drain_uploads
+          | Running | Drain_uploads | Stop -> Stop))
+  in
   let int_handler = Sys.signal Sys.sigint handler
   and term_handler = Sys.signal Sys.sigterm handler in
   Fun.protect
@@ -1916,67 +2036,15 @@ let run config env =
       try Unix.rmdir gc_dir with Unix.Unix_error _ -> ())
     (fun () ->
        checkpoint t;
-       (try
-          Eio.Fiber.first
-            (fun () ->
-               Eio.Fiber.first
-                 (fun () ->
-                    t.context <-
-                      ("nixVersion", `String (Backend.version process_mgr "nix"))
-                      :: ( "nixEvalJobsVersion"
-                         , `String (Backend.version process_mgr "nix-eval-jobs")
-                         )
-                      :: t.context;
-                    let evaluation_started = now () in
-                    evaluate t process_mgr;
-                    t.context <-
-                      ( "evaluationSeconds"
-                      , `Float (now () -. evaluation_started) )
-                      :: t.context;
-                    t.status <- "planning";
-                    checkpoint t;
-                    let planning_started = now () in
-                    let stores =
-                      if pending_roots t = []
-                      then []
-                      else Backend.substituters process_mgr
-                    in
-                    make_plan t process_mgr stores;
-                    t.context <-
-                      ("planningSeconds", `Float (now () -. planning_started))
-                      :: t.context;
-                    if config.dry_run || config.explain <> None
-                    then t.status <- "planned"
-                    else (
-                      t.status <- "building";
-                      Eio.Fiber.all
-                        [ (fun () -> scheduler t process_mgr clock stores)
-                        ; (fun () -> uploader t process_mgr clock)
-                        ; (fun () -> cache_follower t process_mgr clock stores)
-                        ];
-                      t.status <- "success"))
-                 (fun () ->
-                    let rec loop () =
-                      Eio.Time.sleep clock config.heartbeat;
-                      progress t;
-                      loop ()
-                    in
-                    loop ()))
-            (fun () ->
-               let rec loop () =
-                 Eio.Time.sleep clock 0.1;
-                 if !interrupted then raise Cancelled;
-                 loop ()
-               in
-               loop ())
-        with
-       | Cancelled -> t.status <- "cancelled"
-       | exn ->
-         if !interrupted
-         then t.status <- "cancelled"
-         else (
-           t.status <- "failed";
-           t.fatal <- Some (Printexc.to_string exn)));
+       let result = run_pipeline t env in
+       let outcome =
+         match result with
+         | (Planned | Success)
+           when t.eval_errors <> [] || Hashtbl.length t.failures <> 0 ->
+           Status.Failed None
+         | _ -> result
+       in
+       t.status <- Finished outcome;
        Hashtbl.iter
          (fun _ (a : activity) ->
             if a.active > 0
@@ -1995,25 +2063,15 @@ let run config env =
               a.finished <- Some (now ());
               a.state <- "cancelled"))
          t.activities;
-       if t.status <> "planned"
+       if result <> Planned
        then
          List.iter (roots t) ~f:(fun (j : job) ->
            if j.state = "queued" || j.state = "submitted"
            then transition t j "cancelled");
        Hashtbl.iter
-         (fun _ (u : upload) ->
-            if u.state = "queued" || u.state = "uploading"
-            then u.state <- "cancelled")
+         (fun _ u -> if Upload.pending u then u.state <- Cancelled)
          t.uploads;
-       if
-         t.status <> "cancelled"
-         && (t.eval_errors <> [] || Hashtbl.length t.failures <> 0)
-       then t.status <- "failed";
        t.context <- ("finishedAt", `Float (now ())) :: t.context;
-       event t "finished" [ "status", `String t.status ];
+       event t "finished" [ "status", Status.to_json t.status ];
        Report.finish report (snapshot t);
-       if t.status = "cancelled"
-       then 130
-       else if t.status = "failed"
-       then 1
-       else 0)
+       Status.exit_code outcome)
