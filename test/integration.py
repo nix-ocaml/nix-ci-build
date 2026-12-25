@@ -392,12 +392,12 @@ class Integration(unittest.TestCase):
         self.fail("expected report event did not appear before deadline")
 
     @contextlib.contextmanager
-    def running_fixture(self, *args):
+    def running_fixture(self, *args, env=None):
         f = self.fixture
         f.prepare()
         with (f.directory / "process.log").open("w+") as log:
             process = subprocess.Popen(
-                f.command(*args), env=f.env(), stdout=log, stderr=subprocess.STDOUT,
+                f.command(*args), env=env or f.env(), stdout=log, stderr=subprocess.STDOUT,
                 start_new_session=True,
             )
             f.process = process
@@ -1877,31 +1877,75 @@ class Integration(unittest.TestCase):
         self.assertIn("started slow fixture", f.all_logs())
         self.assertTrue(f.summary.exists())
 
-    def test_sigterm_preserves_built_packages_and_cancels_upload_queue(self):
+    @contextlib.contextmanager
+    def blocked_uploads(self, *, github_actions):
         f = self.fixture
         outputs = {name: store_path("app-" + name) for name in ("out", "dev", "doc", "static")}
         f.job("packages.app", f.node("app", outputs=outputs))
-        f.config["copy_delay"] = 20
-        f.prepare()
-        with (f.directory / "process.log").open("w+") as log:
-            process = subprocess.Popen(
-                f.command("--copy-to", DESTINATION), env=f.env(),
-                stdout=log, stderr=subprocess.STDOUT,
+        f.config["copy_barrier"] = "uploads"
+        env = f.env()
+        if github_actions:
+            env["GITHUB_ACTIONS"] = "true"
+        with self.running_fixture("--copy-to", DESTINATION, env=env) as (process, _):
+            self.observe_trace(process, lambda events: sum(
+                e["kind"] == "copy_started" for e in events
+            ) == 2)
+            self.assertEqual(sum(e["type"] == "upload-queued" for e in f.events()), 4)
+            yield process
+
+    def test_actions_sigint_stops_builds_and_finishes_queued_uploads(self):
+        f = self.fixture
+        slow = f.job("packages.slow", f.node("slow", barrier="build"))
+        with self.blocked_uploads(github_actions=True) as process:
+            self.observe_trace(process, lambda events: any(
+                e["kind"] == "build_started" and e["drv"] == slow for e in events
+            ))
+            process.send_signal(signal.SIGINT)
+            self.observe_events(process, lambda events: any(e["type"] == "upload-drain" for e in events))
+            f.release("uploads")
+            self.assertEqual(process.wait(timeout=10), 130)
+        snapshot = f.snapshot()
+        self.assertEqual(snapshot["status"], "cancelled")
+        self.assertEqual(self.jobs_by_attr(snapshot)["packages.slow"]["state"], "cancelled")
+        self.assert_built(self.jobs_by_attr(snapshot)["packages.app"])
+        self.assertTrue(all(u["state"] == "uploaded" for u in snapshot["uploads"]))
+        self.assertCountEqual(
+            f.state()["copied"],
+            [e["path"] for e in f.events() if e["type"] == "upload-queued"],
+        )
+        self.assertEqual(sum(e["kind"] == "copy_started" for e in f.trace()), 4)
+
+    def test_actions_sigint_limits_time_for_stalled_uploads(self):
+        with self.blocked_uploads(github_actions=True) as process:
+            process.send_signal(signal.SIGINT)
+            self.assertEqual(process.wait(timeout=10), 130)
+        f = self.fixture
+        self.assertEqual(f.snapshot()["status"], "cancelled")
+        self.assertTrue(all(u["state"] == "cancelled" for u in f.snapshot()["uploads"]))
+        self.assertTrue(any(e["type"] == "upload-drain" for e in f.events()))
+        self.assertFalse(any(e["type"] == "upload" for e in f.events()))
+
+    def test_actions_sigterm_interrupts_upload_drain(self):
+        with self.blocked_uploads(github_actions=True) as process:
+            process.send_signal(signal.SIGINT)
+            self.observe_events(
+                process, lambda events: any(e["type"] == "upload-drain" for e in events)
             )
-            try:
-                self.observe_snapshot(
-                    process,
-                    lambda current: any(upload["state"] == "uploading" for upload in current["uploads"])
-                    and any(upload["state"] == "queued" for upload in current["uploads"]),
-                )
-                process.send_signal(signal.SIGTERM)
-                process.wait(timeout=10)
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait()
-            log.seek(0)
-            self.assertNotEqual(process.returncode, 0, log.read())
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=4), 130)
+        self.assertEqual(self.fixture.snapshot()["status"], "cancelled")
+
+    def test_local_sigint_cancels_uploads_immediately(self):
+        with self.blocked_uploads(github_actions=False) as process:
+            process.send_signal(signal.SIGINT)
+            self.assertEqual(process.wait(timeout=4), 130)
+        self.assertFalse(any(e["type"] == "upload-drain" for e in self.fixture.events()))
+
+    def test_sigterm_preserves_built_packages_and_cancels_upload_queue(self):
+        f = self.fixture
+        with self.blocked_uploads(github_actions=True) as process:
+            process.send_signal(signal.SIGTERM)
+            self.assertEqual(process.wait(timeout=4), 130)
         snapshot = f.snapshot()
         self.assertEqual(snapshot["status"], "cancelled")
         self.assert_built(self.jobs_by_attr(snapshot)["packages.app"])

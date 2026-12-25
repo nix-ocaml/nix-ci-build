@@ -1703,7 +1703,9 @@ let cache_follower t process_mgr clock stores =
          in
          wait ()))
 
-let uploader t process_mgr clock =
+let upload_pending (u : upload) = u.state = "queued" || u.state = "uploading"
+
+let uploader t process_mgr clock ~interrupted =
   let process_candidate drv =
     Hashtbl.remove t.candidates drv;
     let edge = { Plan.drv_path = drv; outputs = [ "*" ] } in
@@ -1718,7 +1720,8 @@ let uploader t process_mgr clock =
         a;
     List.iter paths ~f:(fun path ->
       if
-        local (availability t path)
+        (not !interrupted)
+        && local (availability t path)
         && (not (Hashtbl.mem t.uploads path))
         && (Hashtbl.mem t.jobs drv
            || Option.fold ~none:false ~some:(fun a -> a.building) a)
@@ -1759,7 +1762,7 @@ let uploader t process_mgr clock =
         values t.uploads
         |> List.filter ~f:(fun (u : upload) -> u.state = "queued")
       in
-      (if List.length queued < 64
+      (if (not !interrupted) && List.length queued < 64
        then
          match Hashtbl.to_seq_keys t.candidates () with
          | Seq.Nil -> ()
@@ -1816,8 +1819,7 @@ let uploader t process_mgr clock =
                checkpoint t))
       | _ -> ());
       if
-        t.builds_done
-        && Hashtbl.length t.candidates = 0
+        (!interrupted || (t.builds_done && Hashtbl.length t.candidates = 0))
         && queued = []
         && !active = 0
       then ()
@@ -1901,8 +1903,50 @@ let run config env =
   in
   let process_mgr = Eio.Stdenv.process_mgr env
   and clock = Eio.Stdenv.clock env in
-  let interrupted = ref false in
-  let handler = Sys.Signal_handle (fun _ -> interrupted := true) in
+  let interrupted = ref false
+  and terminate = ref false in
+  let handler =
+    Sys.Signal_handle
+      (fun signal ->
+        if signal = Sys.sigterm || !interrupted then terminate := true;
+        interrupted := true)
+  in
+  let stopping, stop_builds = Eio.Promise.create () in
+  let build stores =
+    let builders () =
+      Eio.Fiber.both
+        (fun () -> scheduler t process_mgr clock stores)
+        (fun () -> cache_follower t process_mgr clock stores)
+    in
+    (* Stopping the builders must leave the copy processes and their GC roots
+       alive until the uploader finishes or the grace period expires. *)
+    Eio.Fiber.both
+      (fun () ->
+         Eio.Fiber.first builders (fun () -> Eio.Promise.await stopping))
+      (fun () -> uploader t process_mgr clock ~interrupted)
+  in
+  let rec wait_for flag =
+    if not !flag
+    then (
+      Eio.Time.sleep clock 0.1;
+      wait_for flag)
+  in
+  let cancel () =
+    wait_for interrupted;
+    if
+      github_actions
+      && (not !terminate)
+      && Seq.exists upload_pending (Hashtbl.to_seq_values t.uploads)
+    then (
+      Eio.Promise.resolve stop_builds ();
+      (* Actions escalates SIGINT to SIGTERM after 7.5 seconds. Leave time to
+         stop any remaining copies and write the final report. *)
+      event t "upload-drain" [];
+      Eio.Fiber.first
+        (fun () -> Eio.Time.sleep clock 6.)
+        (fun () -> wait_for terminate));
+    raise Cancelled
+  in
   let int_handler = Sys.signal Sys.sigint handler
   and term_handler = Sys.signal Sys.sigterm handler in
   Fun.protect
@@ -1949,12 +1993,9 @@ let run config env =
                     then t.status <- "planned"
                     else (
                       t.status <- "building";
-                      Eio.Fiber.all
-                        [ (fun () -> scheduler t process_mgr clock stores)
-                        ; (fun () -> uploader t process_mgr clock)
-                        ; (fun () -> cache_follower t process_mgr clock stores)
-                        ];
-                      t.status <- "success"))
+                      build stores;
+                      t.status <-
+                        (if !interrupted then "cancelled" else "success")))
                  (fun () ->
                     let rec loop () =
                       Eio.Time.sleep clock config.heartbeat;
@@ -1962,13 +2003,7 @@ let run config env =
                       loop ()
                     in
                     loop ()))
-            (fun () ->
-               let rec loop () =
-                 Eio.Time.sleep clock 0.1;
-                 if !interrupted then raise Cancelled;
-                 loop ()
-               in
-               loop ())
+            cancel
         with
        | Cancelled -> t.status <- "cancelled"
        | exn ->
@@ -2001,9 +2036,7 @@ let run config env =
            if j.state = "queued" || j.state = "submitted"
            then transition t j "cancelled");
        Hashtbl.iter
-         (fun _ (u : upload) ->
-            if u.state = "queued" || u.state = "uploading"
-            then u.state <- "cancelled")
+         (fun _ (u : upload) -> if upload_pending u then u.state <- "cancelled")
          t.uploads;
        if
          t.status <> "cancelled"

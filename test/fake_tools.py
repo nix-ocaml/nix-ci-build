@@ -405,6 +405,7 @@ def copy(args):
         print("fixture: copy called for an unrealized output", file=sys.stderr)
         return 96
     record("copy_started", paths=paths, destination=destination)
+    barrier(CONFIG.get("copy_barrier"))
     time.sleep(CONFIG.get("copy_delay", 0))
     if CONFIG.get("copy_failure"):
         print("error: cache upload fixture failure", file=sys.stderr)

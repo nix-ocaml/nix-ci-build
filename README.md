@@ -238,6 +238,16 @@ alongside the requested outputs. This preserves reusable tools and source fetche
 fresh runners. The cache step does not build otherwise unnecessary outputs
 merely to upload them.
 
+On GitHub Actions, use `exec` in the workflow step and any shell wrappers
+so the runner's `SIGINT` reaches `nix-ci-build`. Builds and cache imports stop
+while queued and in-flight uploads get up to six seconds to finish. A second
+interrupt or `SIGTERM` stops the remaining copies immediately. The command
+still reports cancellation and exits with status 130. Outside GitHub Actions,
+`SIGINT` cancels uploads immediately.
+
+A cleanup step can use `events.jsonl` to retry paths with an `upload-queued`
+event and no subsequent `upload` event.
+
 ## Development
 
 ```sh
