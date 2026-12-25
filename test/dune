@@ -14,7 +14,32 @@
  (libraries nix-ci-build yojson unix)
  (flags :standard -open StdLabels))
 
-(rule
- (alias runtest)
- (deps integration.py fake_tools.py)
- (action (run %{bin:python3} -B %{dep:integration.py} %{exe:../bin/main.exe})))
+(library
+ (name test_support)
+ (modules test_support)
+ (libraries unix yojson str))
+
+(executable
+ (name fake_tools)
+ (modules fake_tools)
+ (libraries unix yojson))
+
+(executable
+ (name real_test)
+ (modules real_test)
+ (libraries test_support unix yojson str))
+
+(test
+ (name integration)
+ (modules
+  integration
+  fixture
+  reporting
+  progress
+  building
+  cancellation
+  planning
+  cache_reuse)
+ (libraries test_support unix yojson)
+ (action
+  (run %{test} %{exe:../bin/main.exe} %{exe:fake_tools.exe})))

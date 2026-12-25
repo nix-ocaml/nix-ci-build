@@ -2,4 +2,4 @@
 /result
 /nix-ci-build-report/
 /test-reports/
-__pycache__/
+/real-test-reports/

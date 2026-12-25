@@ -8,7 +8,7 @@
           name = system;
           value =
             let
-              # real_test.py replaces the run ID in a temporary copy, ensuring
+              # real_test.ml replaces the run ID in a temporary copy, ensuring
               # that a previous smoke test cannot satisfy these builds.
               mk =
                 name: body: extra:
