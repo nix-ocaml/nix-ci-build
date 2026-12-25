@@ -18,12 +18,7 @@ type node =
 type t = node Paths.t
 
 let empty = Paths.empty
-
-let normalize_path path =
-  let path = String.trim path in
-  if path = "" || not (Filename.is_relative path)
-  then path
-  else "/nix/store/" ^ path
+let normalize_path path = Store_path.resolve (String.trim path)
 
 let normalize_drv_path path =
   let path =

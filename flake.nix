@@ -18,7 +18,7 @@
           let
             pkgs = nixpkgs.legacyPackages.${system}.extend (
               self: super: {
-                ocamlPackages = super.ocaml-ng.ocamlPackages_5_5;
+                ocamlPackages = super.ocaml-ng.ocamlPackages_5_6;
               }
             );
           in
@@ -58,7 +58,6 @@
                 ];
               };
             nativeBuildInputs = [ makeWrapper ];
-            nativeCheckInputs = [ pkgs.python3 ];
             doCheck = true;
             buildInputs = [ nix-eval-jobs ];
             propagatedBuildInputs = with ocamlPackages; [
@@ -78,13 +77,10 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           inputsFrom = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
-          nativeBuildInputs = [
-            pkgs.python3
-          ]
-          ++ (with pkgs.ocamlPackages; [
+          nativeBuildInputs = with pkgs.ocamlPackages; [
             merlin
             ocamlformat
-          ]);
+          ];
         };
       });
     };
