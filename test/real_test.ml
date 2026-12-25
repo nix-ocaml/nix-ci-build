@@ -4,6 +4,7 @@ open Test_support
 
 type fixture =
   { dir : string
+  ; root : string
   ; cli : string
   ; run_id : string
   ; gate : string
@@ -12,25 +13,17 @@ type fixture =
   ; mutable command : int
   }
 
-let file_uri path =
-  let uri = Buffer.create (String.length path) in
-  Buffer.add_string uri "file://";
-  String.iter
-    (function
-      | ('a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '/' | '-' | '_' | '.' | '~') as
-        c ->
-        Buffer.add_char uri c
-      | c -> Printf.bprintf uri "%%%02X" (Char.code c))
-    path;
-  Buffer.contents uri
+let store f = f.root / "store"
+let file_uri path = "file://" ^ path
 
-let nix_env extra =
+let nix_env f extra =
   let config =
     String.concat
       "\n"
-      ([ Option.value ~default:"" (Sys.getenv_opt "NIX_CONFIG")
-       ; "experimental-features = nix-command flakes"
+      ([ "experimental-features = nix-command flakes"
        ; "sandbox = false"
+       ; "builders ="
+       ; "build-users-group ="
        ; "access-tokens ="
        ; "substituters ="
        ]
@@ -41,7 +34,17 @@ let nix_env extra =
     | "GITHUB_ACTIONS" | "GITHUB_STEP_SUMMARY" -> true
     | _ -> false
   in
-  environment ~unset [ "NIX_CONFIG", config ]
+  (* All fixture builds, GC roots and deletes belong to a private local store.
+     In particular, --delete never scans the caller's store for unused links. *)
+  environment
+    ~unset
+    [ "NIX_CONFIG", config
+    ; "NIX_REMOTE", "local"
+    ; "NIX_STORE_DIR", store f
+    ; "NIX_STATE_DIR", f.root / "state"
+    ; "NIX_LOG_DIR", f.root / "log"
+    ; "XDG_CACHE_HOME", f.root / "cache"
+    ]
 
 let command f ?log ?(config = []) ?(during = ignore) ?(timeout = 300.) args =
   let log =
@@ -51,7 +54,7 @@ let command f ?log ?(config = []) ?(during = ignore) ?(timeout = 300.) args =
       f.command <- f.command + 1;
       f.dir / sprintf "command-%02d.log" f.command
   in
-  let env = nix_env config in
+  let env = nix_env f config in
   let status =
     with_process ~timeout ~during (fun () -> exec_logged ~env ~log args)
   in
@@ -88,7 +91,7 @@ let delete f paths =
     (fun path ->
        let name = Filename.basename path in
        if
-         Filename.dirname path <> "/nix/store"
+         Filename.dirname path <> store f
          || (not (contains name "-nix-ci-build-real-"))
          || not (contains name ("-" ^ f.run_id))
        then fail "Unexpected fixture output %S" path)
@@ -170,38 +173,30 @@ let gated f ?config ~log args action =
   ignore (run f ?config ~during ~log ~timeout:60. args)
 
 let stage f staging paths =
-  let dir = Filename.temp_dir "nix-ci-build-key-" "" in
-  Fun.protect
-    ~finally:(fun () -> remove dir)
-    (fun () ->
-       let secret = dir / "secret"
-       and public = f.dir / "reuse-cache-public-key" in
-       ignore
-         (run
-            f
-            [ "nix-store"
-            ; "--generate-binary-cache-key"
-            ; "nix-ci-real-" ^ f.run_id
-            ; secret
-            ; public
-            ]);
-       ignore (run f ([ "nix"; "store"; "sign"; "--key-file"; secret ] @ paths));
-       ignore (run f ([ "nix"; "copy"; "--to"; file_uri staging ] @ paths));
-       String.trim (read public))
+  let secret = f.root / "secret"
+  and public = f.root / "public" in
+  ignore
+    (run
+       f
+       [ "nix-store"; "--generate-binary-cache-key"; f.run_id; secret; public ]);
+  ignore (run f ([ "nix"; "store"; "sign"; "--key-file"; secret ] @ paths));
+  Sys.remove secret;
+  ignore (run f ([ "nix"; "copy"; "--to"; file_uri staging ] @ paths));
+  String.trim (read public)
 
 let opportunistic_reuse f flake =
   let packages = outputs f (flake "reusePreparation") in
   let dependency = member "reuseMulti" packages in
   equal_paths (J.keys dependency) [ "out"; "dev" ];
   let paths = J.values dependency |> List.map J.to_string in
-  let staging = f.dir / "reuse-staging-cache" in
-  let public = f.dir / "reuse-published-cache" in
+  let staging = f.root / "reuse-staging-cache" in
+  let public = f.root / "reuse-published-cache" in
   mkdir staging;
-  (* Initialize an empty cache as the test user before the daemon queries it. *)
+  (* The first lookup should miss against a valid empty cache. *)
   mkdir (public / "nar");
   write
     (public / "nix-cache-info")
-    "StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 40\n";
+    (sprintf "StoreDir: %s\nWantMassQuery: 1\nPriority: 40\n" (store f));
   gated
     f
     ~log:"reuse-producer.log"
@@ -285,7 +280,7 @@ let tests f =
   let flake name =
     sprintf "path:%s#legacyPackages.%s.%s" (f.dir / "fixture") system name
   in
-  let cache = f.dir / "cache" in
+  let cache = f.root / "binary-cache" in
   mkdir cache;
   let upload = [ "--copy-to"; file_uri cache ] in
   let in_cache path =
@@ -340,7 +335,7 @@ let tests f =
   check (not (valid f dev)) "Uploading a dependency rebuilt its unused output";
   in_cache out;
   opportunistic_reuse f flake;
-  let invalid = f.dir / "not-a-directory" in
+  let invalid = f.root / "not-a-directory" in
   write invalid "cache uploads must fail here\n";
   let failed =
     build
@@ -373,12 +368,9 @@ let tests f =
     "Missing explanation"
 
 let setup f =
-  (* The build user needs the FIFO and markers, even when the reports are
-     private. Only these three files are writable by the builder. *)
   Unix.mkfifo f.gate 0o600;
   write f.started "";
   write f.built "";
-  List.iter (fun path -> Unix.chmod path 0o666) [ f.gate; f.started; f.built ];
   let fixture = f.dir / "fixture" in
   mkdir fixture;
   let substitute token value =
@@ -395,29 +387,29 @@ let () =
   Printexc.record_backtrace true;
   let cli, dir =
     match Array.to_list Sys.argv with
-    | [ _; cli; dir ] -> cli, dir
+    | [ _; cli; dir ] ->
+      (* The CLI appends to events.jsonl. Keep earlier runs separate. *)
+      mkdir dir;
+      cli, Filename.temp_dir ~temp_dir:dir "run-" ""
     | [ _; cli ] -> cli, Filename.temp_dir "nix-ci-build-real-" ""
     | _ ->
       failwith "usage: real_test.exe PATH_TO_NIX_CI_BUILD [OUTPUT_DIRECTORY]"
   in
   Unix.access cli [ X_OK ];
-  mkdir dir;
-  let controls = Filename.temp_dir ~temp_dir:"/tmp" "nix-ci-build-gates-" "" in
+  let root =
+    Filename.temp_dir ~temp_dir:"/tmp" "nix-ci-real-" "" |> Unix.realpath
+  in
   Fun.protect
-    ~finally:(fun () -> remove controls)
+    ~finally:(fun () -> remove root)
     (fun () ->
-       Unix.chmod controls 0o711;
-       let run_id =
-         Digest.to_hex
-           (Digest.string (sprintf "%s-%f" controls (Unix.gettimeofday ())))
-       in
        let f =
          { cli = Unix.realpath cli
          ; dir = Unix.realpath dir
-         ; run_id
-         ; gate = controls / "gate.fifo"
-         ; started = controls / "gate-started"
-         ; built = controls / "dependency-built"
+         ; root
+         ; run_id = Filename.basename root
+         ; gate = root / "gate.fifo"
+         ; started = root / "gate-started"
+         ; built = root / "dependency-built"
          ; command = 0
          }
        in

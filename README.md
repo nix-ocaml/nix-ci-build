@@ -274,12 +274,12 @@ nix develop -c dune exec test/real_test.exe -- \
   _build/default/bin/main.exe "$PWD/real-test-reports"
 ```
 
-These fixtures have no flake inputs and use the host's `/bin/sh`, so the test
-subprocesses request `sandbox = false`. The runner must permit that option.
-Each run creates unique fixture derivations. The tests delete some of their
-own outputs to check that uploads skip unused outputs and builds can reuse
-dependencies published while they wait. These tests run separately from the
-default sandboxed suite.
+Each run creates a private local Nix store, builds fixtures with no flake
+inputs using the host's `/bin/sh`, and removes the store on exit. Only the
+test subprocesses set `sandbox = false`. The tests delete fixture outputs to
+check that uploads skip unused outputs and builds can reuse dependencies
+published while they wait. Each run saves its logs and reports in a fresh
+subdirectory of `real-test-reports`.
 
 ## License & Copyright
 

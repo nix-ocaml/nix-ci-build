@@ -370,7 +370,7 @@ let fixture_env f env =
   in
   let unset key =
     String.starts_with ~prefix:"GITHUB_" key
-    || List.mem key [ "NIX_CONFIG"; "NIX_REMOTE"; version_env ]
+    || List.mem key [ "NIX_CONFIG"; "NIX_REMOTE"; "NIX_STORE_DIR"; version_env ]
   in
   environment ~unset vars
 

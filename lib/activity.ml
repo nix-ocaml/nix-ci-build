@@ -165,9 +165,7 @@ let path_after_prefix line prefix =
     in
     let stop = finish offset in
     let path = String.sub rest ~pos:offset ~len:(stop - offset) in
-    if
-      String.starts_with ~prefix:"/nix/store/" path
-      && String.ends_with ~suffix:".drv" path
+    if Store_path.is_store_path path && String.ends_with ~suffix:".drv" path
     then Some (path, String.sub rest ~pos:stop ~len:(length - stop))
     else None
 

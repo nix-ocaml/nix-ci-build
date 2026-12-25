@@ -191,6 +191,8 @@ let rec mkdir path =
 let rec remove path =
   if (Unix.lstat path).st_kind = S_DIR
   then (
+    (* Sources copied into a temporary Nix store are read-only. *)
+    Unix.chmod path 0o700;
     Array.iter (fun name -> remove (path / name)) (Sys.readdir path);
     Unix.rmdir path)
   else Sys.remove path

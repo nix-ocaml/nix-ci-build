@@ -9,6 +9,14 @@
  (libraries nix-ci-build yojson))
 
 (test
+ (name store_path_test)
+ (modules store_path_test)
+ (libraries nix-ci-build yojson)
+ (action
+  (setenv NIX_STORE_DIR /tmp/test-nix-store
+   (run %{test}))))
+
+(test
  (name report_test)
  (modules report_test)
  (libraries nix-ci-build yojson unix)
