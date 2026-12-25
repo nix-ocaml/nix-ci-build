@@ -1890,7 +1890,9 @@ class Integration(unittest.TestCase):
             self.observe_trace(process, lambda events: sum(
                 e["kind"] == "copy_started" for e in events
             ) == 2)
-            self.assertEqual(sum(e["type"] == "upload-queued" for e in f.events()), 4)
+            self.observe_events(process, lambda events: sum(
+                e["type"] == "upload-queued" for e in events
+            ) == len(outputs))
             yield process
 
     def test_actions_sigint_stops_builds_and_finishes_queued_uploads(self):
@@ -1934,6 +1936,28 @@ class Integration(unittest.TestCase):
             process.send_signal(signal.SIGTERM)
             self.assertEqual(process.wait(timeout=4), 130)
         self.assertEqual(self.fixture.snapshot()["status"], "cancelled")
+
+    def test_second_sigint_stops_a_full_upload_queue(self):
+        f = self.fixture
+        # Two active copies and 64 queued. The next output blocks admission.
+        outputs = {name: store_path("app-" + name)
+                   for name in ["out"] + ["extra%d" % i for i in range(67)]}
+        f.job("packages.app", f.node("app", outputs=outputs))
+        f.config["copy_barrier"] = "uploads"
+        env = dict(f.env(), GITHUB_ACTIONS="true")
+        with self.running_fixture("--copy-to", DESTINATION, env=env) as (process, _):
+            self.observe_trace(process, lambda events: sum(
+                e["kind"] == "command" and "--add-root" in e["args"] for e in events
+            ) >= 67)
+            process.send_signal(signal.SIGINT)
+            self.observe_events(process, lambda events: any(e["type"] == "upload-drain" for e in events))
+            process.send_signal(signal.SIGINT)
+            self.assertEqual(process.wait(timeout=4), 130)
+        queued = [e["path"] for e in f.events() if e["type"] == "upload-queued"]
+        self.assertEqual(len(set(queued)), 66)
+        self.assertCountEqual([u["path"] for u in f.snapshot()["uploads"]], queued)
+        self.assertEqual(sum(e["kind"] == "copy_started" for e in f.trace()), 2)
+        self.assertFalse(any(e["type"] == "upload" for e in f.events()))
 
     def test_local_sigint_cancels_uploads_immediately(self):
         with self.blocked_uploads(github_actions=False) as process:
