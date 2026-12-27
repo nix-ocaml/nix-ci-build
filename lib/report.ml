@@ -178,7 +178,7 @@ let error_cause value =
   single_line ~limit:300 (diagnostic_message ~limit:280 cause)
 
 let short_path path =
-  if String.starts_with ~prefix:"/nix/store/" path
+  if Store_path.is_store_path path
   then
     let name = Filename.basename path in
     let name =

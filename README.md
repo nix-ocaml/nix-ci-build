@@ -255,8 +255,9 @@ nix develop -c dune runtest
 nix build -L
 ```
 
-The integration tests use fake Nix commands and do not require network access
-or a Nix daemon. To preserve their reports and traces, set
+The OCaml integration tests run the CLI with a private `PATH` containing
+stand-ins for `nix`, `nix-store`, and `nix-eval-jobs`. They run offline
+without a Nix daemon. To preserve their reports and traces, set
 `NIX_CI_TEST_REPORTS` to an absolute directory before running the tests. CI
 uploads these fixtures as one artifact, including reports from failing tests.
 
@@ -264,20 +265,21 @@ uploads these fixtures as one artifact, including reports from failing tests.
 NIX_CI_TEST_REPORTS="$PWD/test-reports" nix develop -c dune runtest --force
 ```
 
-The opt-in smoke tests also exercise real Nix builds and a local `file://`
-binary cache:
+The opt-in smoke tests exercise real Nix builds and a local `file://`
+binary cache. Run them from the repository root.
 
 ```sh
 nix develop -c dune build bin/main.exe
-nix develop -c python3 -B test/real_test.py \
+nix develop -c dune exec test/real_test.exe -- \
   _build/default/bin/main.exe "$PWD/real-test-reports"
 ```
 
-These fixtures have no flake inputs and use the host's `/bin/sh`, so the test
-subprocesses request `sandbox = false`. The runner must permit that option.
-Each run creates unique fixture derivations. One test deletes the unused
-output of its own fixture dependency and verifies that caching does not build
-it again. These tests are separate from the default sandboxed test suite.
+Each run creates a private local Nix store, builds fixtures with no flake
+inputs using the host's `/bin/sh`, and removes the store on exit. Only the
+test subprocesses set `sandbox = false`. The tests delete fixture outputs to
+check that uploads skip unused outputs and builds can reuse dependencies
+published while they wait. Each run saves its logs and reports in a fresh
+subdirectory of `real-test-reports`.
 
 ## License & Copyright
 

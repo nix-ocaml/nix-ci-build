@@ -140,8 +140,7 @@ let substituters process_mgr =
   String.split_on_char ~sep:' ' (String.trim r.stdout)
   |> List.filter ~f:(fun s -> s <> "")
 
-let normalize_path path =
-  if String.starts_with ~prefix:"/" path then path else "/nix/store/" ^ path
+let normalize_path = Store_path.resolve
 
 let path_info_fields = function
   | `List xs -> List.map xs ~f:(fun j -> Json.string (Json.member "path" j), j)
@@ -164,8 +163,10 @@ let path_infos json =
                 ~f:normalize_path
           } ))
 
+let missing_path_prefix = "error: path '" ^ Store_path.prefix
+
 let missing_diagnostic line =
-  String.starts_with ~prefix:"error: path '/nix/store/" line
+  String.starts_with ~prefix:missing_path_prefix line
   && String.ends_with ~suffix:"' is not valid" line
 
 let query_noise line =
@@ -174,7 +175,7 @@ let query_noise line =
        ~prefix:"warning: '--json' without '--json-format' is deprecated"
        line
   || line = "don't know how to build these paths:"
-  || String.starts_with ~prefix:"/nix/store/" line
+  || Store_path.is_store_path line
   || missing_diagnostic line
   || ((String.starts_with ~prefix:"this " line
       || String.starts_with ~prefix:"these " line)
