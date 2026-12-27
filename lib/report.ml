@@ -1249,6 +1249,35 @@ type t =
   ; mutable annotations : int
   }
 
+let events_path directory = Filename.concat directory "events.jsonl"
+
+let pending_uploads ~directory =
+  let update pending line =
+    match Yojson.Safe.from_string line with
+    | exception Yojson.Json_error _ ->
+      (* A hard stop can truncate the last event. *)
+      pending
+    | event ->
+      (match text "type" event with
+      | "plan" -> StringSet.empty
+      | "upload-queued" ->
+        let path = text "path" event in
+        if Store_path.is_output path
+        then StringSet.add path pending
+        else pending
+      | "upload" -> StringSet.remove (text "path" event) pending
+      | _ -> pending)
+  in
+  match Unix.openfile (events_path directory) [ O_RDONLY; O_CLOEXEC ] 0 with
+  | exception Unix.Unix_error (ENOENT, _, _) -> []
+  | fd ->
+    let input = Unix.in_channel_of_descr fd in
+    Fun.protect
+      ~finally:(fun () -> close_in_noerr input)
+      (fun () ->
+         In_channel.fold_lines update StringSet.empty input
+         |> StringSet.elements)
+
 let create
       ?(verbose = false)
       ?color
@@ -1262,7 +1291,7 @@ let create
     open_out_gen
       [ Open_wronly; Open_creat; Open_append; Open_binary ]
       0o600
-      (Filename.concat directory "events.jsonl")
+      (events_path directory)
   in
   { directory
   ; summary_output

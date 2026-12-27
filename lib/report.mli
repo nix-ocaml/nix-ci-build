@@ -18,6 +18,10 @@ val create :
 
 val directory : t -> string
 
+val pending_uploads : directory:string -> string list
+(** Queued outputs without a final upload event since the most recent plan.
+    A missing event log means there is no work to recover. *)
+
 val append_event : t -> Yojson.Safe.t -> unit
 (** Append one JSON event and flush it immediately. *)
 

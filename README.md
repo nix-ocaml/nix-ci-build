@@ -245,8 +245,18 @@ interrupt or `SIGTERM` stops the remaining copies immediately. The command
 still reports cancellation and exits with status 130. Outside GitHub Actions,
 `SIGINT` cancels uploads immediately.
 
-A cleanup step can use `events.jsonl` to retry paths with an `upload-queued`
-event and no subsequent `upload` event.
+If the runner interrupts the remaining copies, run this in a cleanup step
+on the same runner with the original cache URL and report directory.
+
+```sh
+nix-ci-build finish-uploads --copy-to "$CACHE_URL" --report-dir nix-ci-build-report
+```
+
+`finish-uploads` reads the latest plan in `events.jsonl` without evaluating
+the flake or changing the report. It copies queued outputs still in the local
+store, skipping any that already recorded a final result, including failures.
+A missing report or empty queue is a successful no-op. Store or copy errors
+return a nonzero exit status.
 
 ## Development
 

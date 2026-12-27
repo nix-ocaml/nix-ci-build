@@ -412,6 +412,22 @@ let copy process_mgr ?(append = false) ~log_path ~destination path =
     ~log_path
     (nix [ "copy"; "--log-format"; "raw"; "--to"; destination; path ])
 
+let finish_uploads process_mgr ~destination paths =
+  (* The original process has released its GC roots. Only copy outputs that are
+     still valid, in a single invocation independent of argument limits. *)
+  let paths, warning = valid_paths process_mgr paths in
+  Option.iter prerr_endline warning;
+  match paths with
+  | [] -> Option.is_none warning
+  | _ ->
+    run
+      process_mgr
+      ~input:(String.concat ~sep:"\n" paths ^ "\n")
+      ~capture:false
+      ~on_stderr:prerr_endline
+      (nix [ "copy"; "--keep-going"; "--stdin"; "--to"; destination ])
+    |> successful
+
 let copy_from process_mgr ~log_path ~source paths =
   (* Bare output paths cannot start a builder. A fresh lookup also avoids a
      previous negative narinfo result hiding outputs published by another CI
