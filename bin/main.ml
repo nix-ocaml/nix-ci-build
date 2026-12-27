@@ -49,6 +49,20 @@ let main
     in
     Eio_main.run (Nix_ci_build.Engine.run config)
 
+let finish_uploads directory destination =
+  let open Nix_ci_build in
+  try
+    match Report.pending_uploads ~directory with
+    | [] -> 0
+    | paths ->
+      Eio_main.run (fun env ->
+        let process_mgr = Eio.Stdenv.process_mgr env in
+        if Backend.finish_uploads process_mgr ~destination paths then 0 else 1)
+  with
+  | exn ->
+    Printf.eprintf "Cannot finish uploads: %s\n%!" (Printexc.to_string exn);
+    1
+
 let command =
   let flake =
     Arg.(
@@ -71,8 +85,7 @@ let command =
   in
   let copy_to =
     Arg.(
-      value
-      & opt (some string) None
+      opt (some string) None
       & info
           [ "copy-to" ]
           ~docv:"URL"
@@ -185,15 +198,12 @@ let command =
             "Show detailed lifecycle events in the console. Full logs and \
              structured events are always saved in the report directory.")
   in
-  Cmd.v
-    (Cmd.info
-       "nix-ci-build"
-       ~doc:"Plan, build and report Nix package sets in CI")
+  let build =
     Term.(
       const main
       $ flake
       $ jobs
-      $ copy_to
+      $ Arg.value copy_to
       $ output
       $ report_dir
       $ dry_run
@@ -205,5 +215,19 @@ let command =
       $ batch_size
       $ retries
       $ verbose)
+  in
+  let finish =
+    Cmd.v
+      (Cmd.info
+         "finish-uploads"
+         ~doc:"Copy pending outputs from an interrupted build.")
+      Term.(const finish_uploads $ report_dir $ Arg.required copy_to)
+  in
+  Cmd.group
+    ~default:build
+    (Cmd.info
+       "nix-ci-build"
+       ~doc:"Plan, build and report Nix package sets in CI")
+    [ finish ]
 
 let () = exit (Cmd.eval' command)

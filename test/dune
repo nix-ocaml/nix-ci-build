@@ -46,6 +46,7 @@
   progress
   building
   cancellation
+  finish_uploads
   planning
   cache_reuse)
  (libraries test_support unix yojson)

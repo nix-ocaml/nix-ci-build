@@ -120,6 +120,7 @@ let () =
   Progress.tests test;
   Building.tests test;
   Cancellation.tests test;
+  Finish_uploads.tests test;
   Planning.tests test;
   Cache_reuse.tests test;
   Printf.printf "%d integration tests, %d failed\n%!" !total !failed;
