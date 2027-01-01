@@ -178,13 +178,12 @@ export default function PipelineTime({ payload, now, inspect }) {
             {imported} path imports · {reused} from other workers
           </span>
         )}
-        <div className="pt-actions">
-          <span>
-            {zoom
-              ? "Drag to zoom · Double-click to reset"
-              : "Drag to zoom · Select a job for details"}
-          </span>
-          {zoom && <button onClick={close}>Reset zoom</button>}
+        <div className="pt-zoom">
+          <span inert={!!zoom}>Drag to zoom · Select a job for details</span>
+          <div className="pt-actions" inert={!zoom}>
+            <span>Drag to zoom · Double-click to reset</span>
+            <button onClick={close}>Reset zoom</button>
+          </div>
         </div>
       </div>
       <TimelineOverview

@@ -31,13 +31,25 @@
   color: var(--report-accent);
   font-weight: 500;
 }
-.pt-actions {
+.pt-actions,
+.pt-zoom {
   margin-left: auto;
   font-size: 11px;
 }
+/* Size the header for both hints so wrapping cannot move a drag in progress. */
+.pt-zoom {
+  display: grid;
+  align-items: center;
+  justify-items: end;
+  min-width: 0;
+}
+.pt-zoom > * {
+  grid-area: 1 / 1;
+}
+.pt-zoom > [inert] {
+  visibility: hidden;
+}
 .pt-head .pt-actions {
-  min-height: 21px;
-  width: min(100%, 280px);
   justify-content: flex-end;
 }
 .pt-actions button {
@@ -248,8 +260,12 @@
   font-weight: 500;
 }
 @media (max-width: 980px) {
-  .pt-actions {
+  .pt-actions,
+  .pt-zoom {
     margin-left: 0;
+  }
+  .pt-zoom {
+    justify-items: start;
   }
   .pt-head .pt-actions {
     justify-content: flex-start;

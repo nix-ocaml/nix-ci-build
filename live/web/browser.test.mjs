@@ -310,9 +310,10 @@ test(
       const full = await read(right);
       const plotTop = (await plot.boundingBox()).y;
       await drag(left, 0.2);
+      const zoomedTop = (await plot.boundingBox()).y;
       assert.ok(
-        Math.abs((await plot.boundingBox()).y - plotTop) < 1,
-        "zoom controls should not shift the chart",
+        Math.abs(zoomedTop - plotTop) < 1,
+        `zoom controls moved the chart from ${plotTop} to ${zoomedTop}`,
       );
       assert.equal(
         await left.evaluate((el) => el.matches(":focus-visible")),
