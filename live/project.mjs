@@ -1,3 +1,5 @@
+import { matchJob, workerName } from './artifacts.mjs';
+
 const TERMINAL = new Set(['success', 'failed', 'cancelled', 'blocked', 'incomplete']);
 const seconds = value => typeof value === 'number' && Number.isFinite(value) ? value / 1000 : null;
 const max = values => values.filter(value => value !== null && value !== undefined).reduce((a, b) => Math.max(a, b), 0) || null;
@@ -66,6 +68,7 @@ function newJob(invocation) {
     id: metadata.groupId || metadata.jobId,
     key: invocation.invocationId,
     invocationId: invocation.invocationId,
+    source: invocation.source || 'live',
     attemptId: String(metadata.jobAttempt || 1),
     name: metadata.name || metadata.logicalJob || metadata.groupId || metadata.jobId,
     logicalJob: metadata.logicalJob || metadata.jobId,
@@ -89,13 +92,43 @@ function newJob(invocation) {
   };
 }
 
+// Resolve overlap at read time. A complete live stream wins, and a report
+// can fill a gap without changing the stream when a delayed batch arrives.
+function evidence(store, runId) {
+  const invocations = store.invocations(runId);
+  let events = store.events(runId);
+  const terminal = new Set(events.filter(e => e.kind === 'invocation_finish' && e.terminal).map(e => e.invocationId));
+  const replaced = new Set();
+  const recovered = [];
+  for (const { registration, events: archive } of store.artifactReports(runId)) {
+    const { job } = registration;
+    const matches = invocations.filter(({ job: active }) => {
+      if (job.checkRunId && active.checkRunId) return job.checkRunId === active.checkRunId;
+      if (job.planId && active.planId && job.planId !== active.planId) return false;
+      return job.groupId ? job.groupId === active.groupId : active.kind === 'planner';
+    });
+    if (matches.length > 1) continue;
+    const [existing] = matches;
+    if (existing && (terminal.has(existing.invocationId) || existing.source === 'artifact')) continue;
+    const invocationId = existing?.invocationId || registration.invocationId;
+    const record = { ...registration, invocationId, registeredAtMs: job.startedAtMs, source: 'artifact' };
+    if (existing) {
+      replaced.add(invocationId);
+      invocations[invocations.indexOf(existing)] = record;
+    } else invocations.push(record);
+    for (const event of archive) recovered.push({ ...event, invocationId, streamId: 'artifact', receivedAtMs: event.occurredAtMs });
+  }
+  if (replaced.size) events = events.filter(event => !replaced.has(event.invocationId));
+  return { invocations, events: events.concat(recovered) };
+}
+
 /** Rebuild projections from committed facts. Clock-based liveness is never a terminal outcome. */
 export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_000 } = {}) {
   const metadata = store.run(runId);
   if (!metadata) return null;
   runId = metadata.id;
-  const invocations = store.invocations(runId);
-  const events = store.events(runId);
+  const { invocations, events } = evidence(store, runId);
+  let planSummary = null;
   const github = store.github(runId);
   const diagnostics = [];
   const jobs = new Map(invocations.map(invocation => [invocation.invocationId, newJob(invocation)]));
@@ -219,7 +252,17 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
         const { row } = activity(event, 'phase', true); row.status = 'running';
         break;
       }
-      case 'phase_finish': stop(event, 'phase', true); break;
+      case 'plan_summary':
+        planSummary = { cached: event.current ?? 0, total: event.total };
+        job.metrics.cached = planSummary.cached;
+        job.planId ||= event.entityId;
+        break;
+      case 'phase_finish': {
+        const row = stop(event, 'phase', true);
+        if (row.status === 'success' && (event.labels?.importedCount || event.labels?.publishedCount))
+          row.outputs = event.outputs || [];
+        break;
+      }
       case 'attempt_start': {
         const { row } = activity(event, 'attempt', true); row.status = 'running';
         break;
@@ -314,11 +357,11 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
       if (!job.system) job.system = planned.system || null;
       if (!job.planId) job.planId = planned.planId || null;
       job.stage = planned.stage ?? null;
-      job.runner = planned.runner || null;
+      job.runner = planned.runner || job.matrix.runner || null;
       job.consumers = planned.consumers || [];
     }
     const liveness = job.heartbeatAt ?? seconds(lastReceived.get(job.key)) ?? job.registeredAt;
-    job.stale = !job.terminal && liveness !== null && now / 1000 - liveness > staleAfterMs / 1000;
+    job.stale = github?.run?.status !== 'completed' && !job.terminal && liveness !== null && now / 1000 - liveness > staleAfterMs / 1000;
     job.status = job.stale ? 'stale' : status(job.reportedStatus);
     if (job.stale) job.statusReason = 'Heartbeat is stale; no terminal outcome has been received';
     const finalStates = [...states.values()].filter(state => state.jobKey === job.key);
@@ -339,12 +382,21 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
       const values = reported.map(snapshot => snapshot.metrics[metric]).filter(value => value !== undefined);
       if (values.length) job.metrics[metric] = values.reduce((a, b) => a + b, 0);
     }
+    const paths = name => [...new Set(job.phases.filter(row => row.phase === name).flatMap(row => row.outputs || []))];
+    job.importedPaths = paths('import_prerequisites');
+    job.publishedPaths = paths('publish');
+    if (job.importedPaths.length) job.metrics.imports = (job.metrics.imports ?? 0) + job.importedPaths.length;
+    if (job.publishedPaths.length) job.metrics.published = job.publishedPaths.length;
     if (github) {
       job.github = (github.jobs || []).find(candidate => (job.checkRunId && candidate.checkRunId === job.checkRunId) || (job.url && candidate.url === job.url)) || null;
       job.githubStatus = githubStatus(job.github);
     }
+    if (!job.terminal && github?.run?.status === 'completed') {
+      job.status = 'incomplete';
+      job.statusReason = 'Workflow ended without a final builder report';
+    }
     for (const row of activity) {
-      if (row.open && job.terminal) row.status = 'incomplete';
+      if (row.open && (job.terminal || job.status === 'incomplete')) row.status = 'incomplete';
       else if (row.open && job.stale) row.status = 'stale';
     }
   }
@@ -369,14 +421,31 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
     });
   }
 
+  const byGroup = new Map(rows.filter(job => job.groupId).map(job => [job.groupId, job]));
+  for (const job of rows) {
+    if (!job.github && !job.checkRunId && job.consumers?.length && github?.jobs) {
+      job.github = matchJob(github.jobs, { name: workerName(job), system: job.system }) || null;
+      job.githubStatus = githubStatus(job.github);
+      job.url ||= job.github?.url || null;
+      job.checkRunId ||= job.github?.checkRunId || null;
+    }
+    job.handoffs = [];
+    const imports = new Set(job.importedPaths);
+    for (const id of job.needs) {
+      const producer = byGroup.get(id);
+      const outputs = producer?.publishedPaths?.filter(path => imports.has(path));
+      if (outputs?.length) job.handoffs.push({ from: producer.key, outputs });
+    }
+  }
+
   const counts = { total: rows.length, planned: 0, queued: 0, running: 0, success: 0, failed: 0, cancelled: 0, blocked: 0, unknown: 0, incomplete: 0, stale: 0 };
   for (const job of rows) counts[job.status] = (counts[job.status] || 0) + 1;
   const runStatus = evidenceStatus(rows);
   const workflowStatus = githubStatus(github?.run);
   const workflowStartedAt = seconds(github?.run?.startedAt);
   const workflowFinishedAt = github?.run?.status === 'completed' ? seconds(github.run.updatedAt) : null;
-  const startedAt = invocations.length ? min(rows.map(job => job.startedAt)) : workflowStartedAt;
-  const finishedAt = invocations.length ? (rows.length && rows.every(job => job.terminal) ? max(rows.map(job => job.finishedAt)) : null) : workflowFinishedAt;
+  const startedAt = workflowStartedAt ?? min(rows.map(job => job.startedAt));
+  const finishedAt = workflowFinishedAt ?? (!github && rows.length && rows.every(job => job.terminal) ? max(rows.map(job => job.finishedAt)) : null);
   const run = {
     id: runId, provider: 'github',
     repository: metadata.repository, repositoryId: metadata.repositoryId || null,
@@ -386,9 +455,9 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
     commitMessage: metadata.commitMessage || null, actor: metadata.actor || null,
     url: metadata.runUrl || null, githubRunId: metadata.runId, runAttempt: metadata.runAttempt,
     status: invocations.length ? runStatus : workflowStatus || 'queued', reportedStatus: runStatus, stale: rows.some(job => job.stale),
-    invocationCount: invocations.length,
+    invocationCount: invocations.length, planSummary, reportState: github?.reportState || null,
     telemetryStatus: !invocations.length ? (github?.run?.status === 'completed' ? 'not_reported' : 'waiting')
-      : rows.every(job => job.terminal) ? 'complete' : rows.some(job => job.stale) ? 'incomplete' : 'receiving',
+      : rows.every(job => job.terminal) ? 'complete' : github?.run?.status === 'completed' || rows.some(job => job.stale) ? 'incomplete' : 'receiving',
     workflowStatus, github: github ? { ...github.run, observedAtMs: github.observedAtMs } : null,
     discoveredAt: seconds(metadata.registeredAtMs),
     workflowStartedAt, workflowFinishedAt, workflowDurationSeconds: duration(workflowStartedAt, workflowFinishedAt),

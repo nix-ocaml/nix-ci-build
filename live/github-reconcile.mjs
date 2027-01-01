@@ -1,3 +1,4 @@
+import { downloadReport, importReport, maxArchiveBytes } from './artifacts.mjs';
 import { normalizeRun, runKey } from './store.mjs';
 
 const API = 'https://api.github.com';
@@ -126,8 +127,67 @@ export function createGithubReader({ token, tokenProvider, isRepositoryConnected
     if (jobs.some(job => job.run_attempt != null && Number(job.run_attempt) !== runAttempt)) {
       throw new Error('GitHub returned jobs from a different workflow attempt');
     }
-    return normalizeGithub(run, jobs, { truncated: jobs.length < total });
+    const snapshot = normalizeGithub(run, jobs, { truncated: jobs.length < total });
+    if (run.referenced_workflows?.some(workflow =>
+      workflow.path?.startsWith('nix-ocaml/nix-ci-build-action/.github/workflows/build.yml@'))) snapshot.usesAction = true;
+    return snapshot;
   }
+
+  read.reports = async function reports(identity, snapshot, { signal, store, onChange }) {
+    const { repository, repositoryId, runId, runAttempt } = identity;
+    const bearer = await access(identity);
+    if (!bearer) return false;
+    const path = `/repos/${repository}/actions/runs/${runId}/artifacts?per_page=100`;
+    const sets = new Map();
+    for (let page = 1; page <= 10; page++) {
+      const data = await get(`${path}&page=${page}`, signal, bearer, identity);
+      for (const artifact of data.artifacts) {
+        const match = /^(nix-ci-[0-9a-f-]{36})-(plan|report|worker-(?:package|shared)-[0-9a-f]{32})(?:-([1-9]\d*))?$/.exec(artifact.name);
+        if (!match || artifact.expired || artifact.size_in_bytes > maxArchiveBytes) continue;
+        const [, prefix, type, attempt] = match;
+        const owner = artifact.workflow_run;
+        if (type === 'plan' ? attempt : Number(attempt) !== runAttempt) continue;
+        if (owner && (String(owner.id) !== runId || (repositoryId && String(owner.repository_id) !== repositoryId))) continue;
+        const set = sets.get(prefix) || { workers: [] };
+        if (type.startsWith('worker-')) set.workers.push({ id: artifact.id, groupId: type.slice(7) });
+        else set[type] = artifact.id;
+        sets.set(prefix, set);
+      }
+      if (!data.artifacts.length || data.total_count <= page * 100) break;
+    }
+
+    // While the run is active, read each finished worker once. Afterward
+    // prefer the combined report, including for runs first seen by discovery.
+    let budget = 8;
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
+    async function save(id, options) {
+      if (store.hasArtifact(identity.id, id)) return true;
+      if (!budget || deadline.aborted || !await isRepositoryConnected(identity)) return false;
+      budget--;
+      const buffer = await downloadReport({ api: API, repository, id, bearer, fetchImpl,
+        signal: deadline });
+      const records = await importReport(buffer, identity, snapshot.jobs, options);
+      if (signal.aborted || !await isRepositoryConnected(identity)) return false;
+      const result = store.saveArtifact(identity.id, id, records);
+      if (result.changed) onChange(result);
+      return true;
+    }
+    let combined = 0;
+    for (const set of sets.values()) {
+      if (set.report && await save(set.report)) {
+        combined++;
+        continue;
+      }
+      if (!set.plan || !await save(set.plan, { kind: 'plan' }) || !set.workers.length) continue;
+      const [planner] = store.artifactReports(identity.id, set.plan);
+      if (!planner) continue;
+      for (const {id,groupId} of set.workers) {
+        if (!budget) break;
+        await save(id, { kind: 'worker', planner, groupId });
+      }
+    }
+    return combined > 0;
+  };
 
   read.discover = async function discover(identity, { signal } = {}) {
     if (!/^[\w.-]+\/[\w.-]+$/.test(identity.repository) || !/^[1-9]\d*$/.test(identity.repositoryId)) throw new Error('Invalid GitHub repository identity');
@@ -213,6 +273,7 @@ export function startGithubReconciler({
     const runs = store.listRuns().filter(run => {
       if (!/^\d+$/.test(String(run.runId))) return false;
       const previous = store.github(run.id);
+      if (previous?.reportState === 'pending') return true;
       return !(previous?.run?.status === 'completed' && !previous.needsReconcile && !previous.jobsTruncated && previous.jobs.every(job => job.status === 'completed'));
     });
     if (!runs.length) return;
@@ -225,9 +286,32 @@ export function startGithubReconciler({
       try {
         const snapshot = await read(run, { signal: controller.signal });
         if (!snapshot) continue;
+        const previous = store.github(run.id);
+        const completed = snapshot.run.status === 'completed' && !snapshot.jobsTruncated;
+        const usesAction = snapshot.usesAction || snapshot.jobs.some(job => job.steps.some(step =>
+          step.name === 'Evaluate sets and validate ownership' || step.name === 'Import prerequisites and execute the group'));
+        if (completed && usesAction && !previous?.reportState) snapshot.reportState = 'pending';
         const result = store.updateGithub(run.id, snapshot);
         failures.delete(run.id);
         if (result.changed) onChange(result);
+
+        // Commit the workflow outcome first. Artifact publication can lag the
+        // webhook or fail independently. Bound retries across restarts.
+        if ((!completed && usesAction) || (snapshot.reportState || previous?.reportState) === 'pending') {
+          const attempts = (previous?.reportAttempts || 0) + 1;
+          let imported = false;
+          try {
+            imported = await read.reports(store.run(run.id), snapshot, { signal: controller.signal, store, onChange });
+          } catch {
+            if (stopped) break;
+          }
+          if (stopped) break;
+          if (!completed) continue;
+          const state = imported ? 'complete' : attempts >= 3 ? 'unavailable' : 'pending';
+          const update = store.updateGithub(run.id, { ...snapshot, reportState: state, reportAttempts: attempts });
+          if (update.changed) onChange(update);
+          if (state === 'unavailable') onWarning(`Combined build report unavailable for ${run.repository} run ${run.runId}.`);
+        }
       } catch (error) {
         if (stopped) break;
         const count = (failure?.count || 0) + 1;

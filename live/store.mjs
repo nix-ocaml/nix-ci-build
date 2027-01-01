@@ -240,6 +240,10 @@ export class EventStore {
         registered_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
       ) STRICT;
       CREATE UNIQUE INDEX IF NOT EXISTS runs_identity ON runs(repository_id, run_id, run_attempt) WHERE repository_id IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS artifact_reports (
+        run_key TEXT NOT NULL REFERENCES runs(run_key), artifact_id TEXT NOT NULL, reports TEXT NOT NULL,
+        PRIMARY KEY(run_key, artifact_id)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS run_aliases (
         alias TEXT PRIMARY KEY, run_key TEXT NOT NULL REFERENCES runs(run_key)
       ) STRICT;
@@ -430,6 +434,28 @@ export class EventStore {
         .run(deliveryId, event, digest, result.runId, this.now());
       return { ...result, duplicate: false, changed, revision: changed ? this.bumpRevision() : this.revision };
     });
+  }
+
+  // Keep archive evidence separate from a reporter's append-only streams.
+  // Importing a zip must never advance an upload acknowledgement.
+  hasArtifact(runId, id) {
+    return Boolean(this.db.prepare('SELECT 1 FROM artifact_reports WHERE run_key = ? AND artifact_id = ?').get(runId, String(id)));
+  }
+
+  saveArtifact(runId, id, reports) {
+    return this.transaction(() => {
+      const result = this.db.prepare('INSERT OR IGNORE INTO artifact_reports VALUES (?, ?, ?)').run(runId, String(id), encode(reports));
+      const changed = result.changes > 0;
+      if (changed) this.db.prepare('UPDATE runs SET updated_at = ? WHERE run_key = ?').run(this.now(), runId);
+      return { runId, runKey: runId, changed, revision: changed ? this.bumpRevision() : this.revision };
+    });
+  }
+
+  artifactReports(runId, id) {
+    const rows = id === undefined
+      ? this.db.prepare('SELECT reports FROM artifact_reports WHERE run_key = ?').all(runId)
+      : this.db.prepare('SELECT reports FROM artifact_reports WHERE run_key = ? AND artifact_id = ?').all(runId, String(id));
+    return rows.flatMap(row => JSON.parse(row.reports));
   }
 
   github(runId) {
