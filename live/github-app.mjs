@@ -149,7 +149,7 @@ export class GitHubApp {
     return `${payload}.${sign('RSA-SHA256', Buffer.from(payload), this.privateKey).toString('base64url')}`;
   }
 
-  async request(path, token, { method = 'GET', body, oauth = false, signal, onHeaders } = {}) {
+  async request(path, token, { method = 'GET', body, oauth = false, signal, onHeaders, reviver } = {}) {
     const url = oauth ? 'https://github.com/login/oauth/access_token' : `https://api.github.com${path}`;
     let response;
     try {
@@ -171,7 +171,7 @@ export class GitHubApp {
     const raw = await response.text();
     if (!raw && response.status === 202) return null;
     if (Buffer.byteLength(raw) > 4 * 1024 * 1024) throw new GitHubAccessError('GitHub response exceeded its size limit', 502);
-    try { return JSON.parse(raw); } catch { throw new GitHubAccessError('GitHub returned an invalid response', 502); }
+    try { return JSON.parse(raw, reviver); } catch { throw new GitHubAccessError('GitHub returned an invalid response', 502); }
   }
 
   async exchange(parameters) {

@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync, verify } from 'node:crypto';
 import { test } from 'node:test';
 import * as sqlite from 'node:sqlite';
 import { GitHubApp, GitHubAccessError, githubAppConfigFromEnv, validateCsrf } from './github-app.mjs';
+import { GithubSync } from './github-sync.mjs';
 
 const Database = sqlite.Database || sqlite.DatabaseSync;
 const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -52,6 +53,18 @@ async function login(app, returnTo = '/') {
   const result = await app.finishOAuth({ code: 'authorization-code', state: new URL(start.url).searchParams.get('state'), cookie: cookieHeader(start.cookie) });
   return { ...result, start, cookie: cookieHeader(result.cookies) };
 }
+
+test('redelivery preserves all digits of a 64-bit GitHub delivery ID through JSON and SQLite', async t => {
+  const { app, data, db, clock } = fixture(t);
+  const id = '3862985221789974529';
+  const at = new Date(clock.now).toISOString();
+  data.onFetch = ({ options }) => options.method === 'POST'
+    ? new Response(null, { status: 202 })
+    : new Response(`[{"id":${id},"guid":"ping","delivered_at":"${at}","status_code":405}]`);
+  await new GithubSync(db, () => clock.now).deliveries(app);
+  assert.equal(data.calls.at(-1).url.pathname, `/app/hook/deliveries/${id}/attempts`);
+  assert.equal(data.calls.at(-1).options.method, 'POST');
+});
 
 test('complete installation scans repair lost access events and never grant new user access', async t => {
   const { app, data } = fixture(t);

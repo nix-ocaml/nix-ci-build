@@ -3,6 +3,12 @@ const WINDOW = 3 * 24 * 60 * MINUTE;
 const OVERLAP = 5 * MINUTE;
 const MAX_ATTEMPTS = 5;
 
+// GitHub sends delivery IDs as unquoted 64-bit integers. Use the JSON
+// source digits because the Number passed to the reviver may be rounded.
+function reviveDeliveryId(key, value, context) {
+  return key === 'id' && typeof value === 'number' ? BigInt(context.source) : value;
+}
+
 function nextCursor(headers) {
   const next = headers.get('link')?.split(',').find(part => /;\s*rel="next"/.test(part));
   if (!next) return null;
@@ -60,16 +66,20 @@ export class GithubSync {
       if (seen.has(cursor) || seen.size >= 100) throw new Error('Incomplete GitHub delivery scan');
       seen.add(cursor);
       const path = '/app/hook/deliveries?per_page=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
-      const page = await app.request(path, app.appJwt(), { signal, onHeaders: headers => { cursor = nextCursor(headers); } });
+      const page = await app.request(path, app.appJwt(), {
+        signal, reviver: reviveDeliveryId, onHeaders: headers => { cursor = nextCursor(headers); },
+      });
       if (!Array.isArray(page)) throw new Error('Invalid GitHub delivery history');
       for (const row of page) {
         const at = Date.parse(row.delivered_at);
         if (at < since) { cursor = null; continue; }
-        if (!Number.isFinite(at) || !row.guid || !Number.isSafeInteger(row.id)) throw new Error('Invalid GitHub delivery');
+        const id = Number.isSafeInteger(row.id) ? BigInt(row.id) : row.id;
+        if (!Number.isFinite(at) || !row.guid || typeof id !== 'bigint' || id < 1n || id > 0x7fffffffffffffffn)
+          throw new Error('Invalid GitHub delivery');
         if (row.status === 'OK' || (row.status_code >= 200 && row.status_code < 300)) {
           successes.set(row.guid, at);
         } else if (row.status !== 'Pending' && !failures.has(row.guid)) {
-          failures.set(row.guid, { id: row.id, at });
+          failures.set(row.guid, { id, at });
         }
       }
     } while (cursor);
@@ -83,7 +93,8 @@ export class GithubSync {
 
     // An accepted POST only queues a delivery. Wait for a successful attempt
     // in the next history scan before reporting recovery.
-    const due = this.db.prepare(`SELECT * FROM github_retries WHERE recovered IS NULL AND attempts < ? AND retry_at <= ?
+    const due = this.db.prepare(`SELECT guid, CAST(delivery_id AS TEXT) AS delivery_id, attempts
+      FROM github_retries WHERE recovered IS NULL AND attempts < ? AND retry_at <= ?
       ORDER BY retry_at LIMIT 10`).all(MAX_ATTEMPTS, started);
     let rejected = false;
     for (const row of due) {
