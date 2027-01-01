@@ -2,7 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { duration, safeUrl, shortName } from "./model.js";
 import { clampWindow, timeTicks } from "./timeline-math.js";
 import { categories, pipelineTime } from "./pipeline-time.js";
+import TimelineOverview from "./timeline-overview.jsx";
 import "./pipeline-time.css";
+
+const jobSeries = [
+  { key: "running", label: "Running jobs", color: "var(--accent-9)" },
+  { key: "queued", label: "Queued jobs", color: categories.queue[1] },
+];
 
 const color = (kind) => categories[kind][1];
 const range = (row) => duration(row.end - row.start);
@@ -70,10 +76,8 @@ function Breakdown({ row, inspect, focus }) {
 }
 
 export default function PipelineTime({ payload, now, inspect }) {
-  const { start, end, rows } = useMemo(
-    () => pipelineTime(payload, now),
-    [payload, now],
-  );
+  const model = useMemo(() => pipelineTime(payload, now), [payload, now]);
+  const { start, end, rows } = model;
   const [zoom, setZoom] = useState(null);
   const [expanded, expand] = useState(null);
   const [hover, setHover] = useState(null);
@@ -91,6 +95,12 @@ export default function PipelineTime({ payload, now, inspect }) {
   }, [visible]);
   if (!visible) return null;
   const [from, to] = zoom ? clampWindow(...zoom, start, end) : [start, end];
+  const setWindow = (left, right) => {
+    const [a, b] = clampWindow(left, right, start, end);
+    // A full window follows the clock as new jobs arrive.
+    setZoom(a <= start && b >= end ? null : [a, b]);
+    setHover(null);
+  };
   const at = (time) => clamp((time - from) / (to - from));
   const offset = (x) => from + x * (to - from);
   const ticks = timeTicks(from, to, start, width).filter(
@@ -111,8 +121,7 @@ export default function PipelineTime({ payload, now, inspect }) {
   const showReuse = imported > 0;
   const focus = (row) => {
     const padding = Math.max(0.2, (row.end - row.start) / 16);
-    setZoom([row.start - padding, row.end + padding]);
-    setHover(null);
+    setWindow(row.start - padding, row.end + padding);
   };
   const close = () => {
     setZoom(null);
@@ -150,7 +159,7 @@ export default function PipelineTime({ payload, now, inspect }) {
     if (!drag) return;
     const x = position(e);
     if (Math.abs(drag.from - x) * width > 5) {
-      setZoom([offset(Math.min(x, drag.from)), offset(Math.max(x, drag.from))]);
+      setWindow(offset(Math.min(x, drag.from)), offset(Math.max(x, drag.from)));
     } else if (e.detail <= 1)
       expand((current) => (current === row.id ? null : row.id));
     setDrag(null);
@@ -169,10 +178,22 @@ export default function PipelineTime({ payload, now, inspect }) {
           </span>
         )}
         <div className="pt-actions">
-          <span>Drag to zoom · Select a job for details</span>
+          <span>
+            {zoom
+              ? "Drag to pan · Double-click to reset"
+              : "Drag to zoom · Select a job for details"}
+          </span>
           {zoom && <button onClick={close}>Reset zoom</button>}
         </div>
       </div>
+      <TimelineOverview
+        compact
+        label="Workflow overview and time window"
+        model={model}
+        series={jobSeries}
+        view={{ from, to }}
+        setWindow={setWindow}
+      />
       <div className="pt-legend">
         {Object.entries(categories)
           .filter(

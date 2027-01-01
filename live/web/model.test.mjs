@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   activityModel,
+  defaultActivityJob,
   latestJobs,
   stageGroups,
   normalizePayload,
@@ -115,6 +116,26 @@ test("activity identity is scoped to invocation, not just package name", () => {
   assert.equal(model.rows[0].id, "invocation-1:activity-1");
 });
 
+test("package activity opens on a timed worker when the planner has no waterfall", () => {
+  const planner = {
+    ...base,
+    id: "plan",
+    key: "plan",
+    kind: "planner",
+    status: "success",
+  };
+  const worker = { ...base, kind: "package", status: "success" };
+  const jobs = [planner, { ...worker, id: "empty", key: "empty" }, worker];
+  assert.equal(
+    defaultActivityJob(jobs, [{ ...event, finishedAt: 130 }]),
+    worker,
+  );
+  assert.equal(defaultActivityJob(jobs, [{ ...event, jobKey: null }]), worker);
+  const active = { ...base, id: "active", key: "active", phases: [event] };
+  assert.equal(defaultActivityJob([...jobs, active], [event]), active);
+  assert.equal(defaultActivityJob([], []), undefined);
+});
+
 test("dependency stages are derived from actual needs and expose missing edges", () => {
   const jobs = normalizePayload({
     jobs: [
@@ -217,6 +238,14 @@ test("runner and package timelines share one clock without counting nested work 
   );
   assert.equal(row.nix[0].end, 140);
   assert.equal(row.handoffs.length, 1);
+  assert.deepEqual(model.stats.running.steps, [
+    { time: 104, value: 1 },
+    { time: 150, value: 0 },
+  ]);
+  assert.deepEqual(model.stats.queued.steps, [
+    { time: 101, value: 1 },
+    { time: 104, value: 0 },
+  ]);
 });
 
 test("queued jobs stay visible before the first report and stale work stops at the last heartbeat", () => {
@@ -239,4 +268,12 @@ test("queued jobs stay visible before the first report and stale work stops at t
   );
   assert.equal(model.rows[0].segments[0].end, 200);
   assert.equal(model.rows[1].nix[0].end, 140);
+  assert.deepEqual(model.stats.queued.steps, [
+    { time: 97, value: 1 },
+    { time: 200, value: 0 },
+  ]);
+  assert.deepEqual(model.stats.running.steps, [
+    { time: 100, value: 1 },
+    { time: 140, value: 0 },
+  ]);
 });

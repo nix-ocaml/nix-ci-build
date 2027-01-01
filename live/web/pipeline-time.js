@@ -1,4 +1,9 @@
-import { observedEnd, normalizedStatus, shortName } from "./model.js";
+import {
+  intervalConcurrency,
+  observedEnd,
+  normalizedStatus,
+  shortName,
+} from "./model.js";
 
 export const categories = {
   queue: ["Queue", "#d39a38"],
@@ -69,6 +74,8 @@ export function pipelineTime(
     runners.find(({ job }) => planner(job))?.gh?.completedAt,
   );
   const rows = [];
+  const running = [],
+    waiting = [];
   for (const { job, gh } of runners) {
     const queued = seconds(gh?.createdAt) ?? job?.queuedAt ?? null;
     const started = seconds(gh?.startedAt) ?? job?.startedAt ?? null;
@@ -90,6 +97,9 @@ export function pipelineTime(
       target.push({ kind, name, start: from, end: to, level });
     }
     add(segments, "queue", "Queued for a runner", queued, started ?? end);
+    // Count each runner once, independent of its nested steps and Nix work.
+    if (queued != null) waiting.push({ start: queued, end: started ?? end });
+    if (started != null) running.push({ start: started, end });
     for (const step of gh?.steps || []) {
       if (step.conclusion === "skipped") continue;
       const name = step.name
@@ -166,5 +176,13 @@ export function pipelineTime(
     run.workflowFinishedAt ?? run.finishedAt ?? 0,
     ...rows.map((row) => row.end),
   );
-  return { start, end, rows };
+  return {
+    start,
+    end,
+    rows,
+    stats: {
+      running: intervalConcurrency(running),
+      queued: intervalConcurrency(waiting),
+    },
+  };
 }

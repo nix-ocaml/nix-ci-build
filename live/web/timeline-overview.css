@@ -1,8 +1,25 @@
 .timeline-overview {
-  padding: 6px 12px 5px;
+  padding: 8px 12px 6px;
   border-bottom: 1px solid var(--ui-border);
   background: var(--ui-background);
   min-width: 0;
+}
+.timeline-overview.compact {
+  padding: 4px 18px 10px;
+  border-bottom: none;
+  font-size: 11px;
+}
+.timeline-overview.compact .overview-heading {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 7px;
+}
+.timeline-overview.compact .overview-legend {
+  font-size: inherit;
+  flex: 1 0 auto;
+}
+.timeline-overview.compact .overview-plot {
+  height: 41px;
 }
 .timeline-overview .overview-heading,
 .timeline-overview .overview-legend,
@@ -37,7 +54,7 @@
   position: static;
 }
 .timeline-overview .overview-range {
-  padding: 0 11px;
+  padding: 0 15px;
 }
 .timeline-overview .overview-plot {
   position: relative;
@@ -78,8 +95,8 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  border: 1px solid var(--report-accent, #7841b8);
-  background: #7841b809;
+  border: 1px solid var(--accent-9);
+  background: var(--accent-a2);
   pointer-events: auto;
 }
 .timeline-overview .overview-brush::before,
@@ -91,17 +108,20 @@
   inset: 0;
   cursor: grab;
 }
+.timeline-overview .is-full .overview-window {
+  cursor: crosshair;
+}
 .timeline-overview .is-dragging .overview-window {
   cursor: grabbing;
 }
 .timeline-overview .overview-handle {
   position: absolute;
-  top: 9px;
-  bottom: 9px;
-  width: 11px;
-  border: 1px solid var(--report-accent, #7841b8);
-  background: var(--ui-background);
-  border-radius: 2px;
+  top: 0;
+  bottom: 0;
+  width: 15px;
+  background: var(--accent-9);
+  color: var(--accent-contrast);
+  border-radius: 4px;
   display: grid;
   place-items: center;
   cursor: ew-resize;
@@ -110,21 +130,30 @@
 }
 .timeline-overview .overview-handle-start {
   left: 0;
+  border-radius: 4px 0 0 4px;
   transform: translateX(-100%);
 }
 .timeline-overview .overview-handle-end {
   right: 0;
+  border-radius: 0 4px 4px 0;
   transform: translateX(100%);
 }
 .timeline-overview .overview-handle > span {
-  width: 3px;
+  width: 4px;
   height: 12px;
-  border-left: 1px solid var(--report-accent, #7841b8);
-  border-right: 1px solid var(--report-accent, #7841b8);
+  border-inline: 1px solid currentColor;
   pointer-events: none;
 }
 .timeline-overview .overview-handle:hover {
-  background: var(--ui-background-secondary);
+  background: var(--accent-10);
+}
+@media (pointer: coarse) {
+  .timeline-overview .overview-range {
+    padding-inline: 24px;
+  }
+  .timeline-overview .overview-handle {
+    width: 24px;
+  }
 }
 .timeline-overview [role="slider"]:focus-visible {
   outline: 2px solid var(--ui-interaction-primary, #1264cf);
@@ -136,9 +165,7 @@
   position: relative;
   margin-top: 2px;
   color: var(--ui-text-tertiary);
-  font:
-    9px ui-monospace,
-    monospace;
+  font: 10px var(--code-font-family);
 }
 .timeline-overview .overview-scale > span {
   position: absolute;
@@ -178,11 +205,19 @@
   border: 0;
 }
 @media (max-width: 700px) {
+  .timeline-overview.compact {
+    padding-inline: 12px;
+    font-size: 10px;
+  }
+  .timeline-overview.compact .overview-range-value > span {
+    display: none;
+  }
   .timeline-overview {
     padding: 8px 9px 5px;
   }
   .timeline-overview .overview-heading {
-    gap: 10px;
+    gap: 6px;
+    flex-wrap: wrap;
   }
   .timeline-overview .overview-legend {
     gap: 8px;

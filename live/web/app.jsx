@@ -70,6 +70,7 @@ import {
   TERMINAL,
   activityModel,
   ago,
+  defaultActivityJob,
   duration,
   elapsed,
   latestJobs,
@@ -749,11 +750,12 @@ function RunView({ payload, now, route, navigate, paused }) {
   const validTab = tabs.some((tab) => tab.value === route.tab)
     ? route.tab
     : "pipeline";
-  const activeJob =
-    selected ||
-    current.find((job) => statusOf(job) === "running") ||
-    current.find((job) => statusOf(job) === "failed") ||
-    current[0];
+  const activeJob = useMemo(
+    () =>
+      selected ||
+      (validTab === "activity" && defaultActivityJob(current, activities)),
+    [selected, validTab, current, activities],
+  );
   return (
     <>
       <div className="run-heading">
@@ -1698,7 +1700,7 @@ function ActivityExplorer({ job, run, activities, now, paused }) {
   const setWindow = useCallback(
     (from, to) => {
       const [a, b] = clampWindow(from, to, model.start, model.end);
-      patch({ from: a, to: b, follow: false });
+      patch({ from: a, to: b, follow: a <= model.start && b >= model.end });
     },
     [model.start, model.end, patch],
   );

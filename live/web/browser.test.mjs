@@ -240,12 +240,64 @@ test(
         .waitFor();
       const timeline = page.getByRole("region", { name: "Workflow timeline" });
       await timeline.waitFor();
+      const slider = (name) => timeline.getByRole("slider", { name });
+      const left = slider("Time window start");
+      const right = slider("Time window end");
+      const window = slider("Time window position");
+      const read = async (handle) =>
+        Number(await handle.getAttribute("aria-valuenow"));
+      const plot = timeline.locator(".overview-plot");
+      const drag = async (handle, fraction) => {
+        const box = await handle.boundingBox();
+        const width = (await plot.boundingBox()).width;
+        const x = box.x + box.width / 2,
+          y = box.y + box.height / 2;
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + fraction * width, y, { steps: 5 });
+        await page.mouse.up();
+      };
+      await left.waitFor();
+      assert.equal(await read(left), 0);
+      const full = await read(right);
+      await drag(left, 0.2);
+      await drag(right, -0.4);
+      assert.ok(
+        (await read(left)) > full * 0.15 && (await read(right)) < full * 0.65,
+      );
+      const span = (await read(right)) - (await read(left));
+      await drag(window, 0.25);
+      assert.ok((await read(left)) > full * 0.4);
+      assert.ok(
+        Math.abs((await read(right)) - (await read(left)) - span) < 0.01,
+      );
+      await window.press("Home");
+      assert.equal(await read(left), 0);
+      await window.dblclick();
+      assert.ok((await read(right)) >= full);
+      assert.equal(await timeline.locator(".pt-dim").count(), 0);
+      await page.getByRole("tab", { name: /Package activity/ }).click();
+      await page
+        .locator('.job-detail[aria-label="Job details: native-5.4"]')
+        .waitFor();
+      const packageOverview = page.getByRole("region", {
+        name: "Run overview and time window",
+      });
+      const packageStart = packageOverview.getByRole("slider", {
+        name: "Time window start",
+      });
+      await packageStart.press("ArrowRight");
+      assert.ok((await read(packageStart)) > 0);
+      await packageOverview.getByRole("button", { name: "Full run" }).click();
+      assert.equal(await read(packageStart), 0);
+      await page.getByRole("tab", { name: /Pipeline/ }).click();
       const timelineRow = timeline
         .locator(".pt-label")
         .filter({ hasText: "native-5.4" });
       await timelineRow.click();
       await timeline.getByRole("button", { name: "Fit job" }).click();
       await timeline.getByRole("button", { name: "Reset zoom" }).waitFor();
+      assert.ok((await read(left)) > 0);
       await timeline.locator(".pt-axis .pt-track").dblclick();
       assert.equal(
         await timeline.getByRole("button", { name: "Reset zoom" }).count(),
@@ -257,7 +309,10 @@ test(
       await page.mouse.down();
       await page.mouse.move(box.x + box.width * 0.6, box.y + 6);
       await page.mouse.up();
+      assert.ok((await read(left)) > 0);
+      assert.ok((await read(right)) < full * 0.7);
       await timeline.getByRole("button", { name: "Reset zoom" }).click();
+      assert.equal(await read(left), 0);
       await timelineRow.click();
       await page
         .getByRole("button", {

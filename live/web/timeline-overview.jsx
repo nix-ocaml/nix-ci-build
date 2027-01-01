@@ -1,5 +1,6 @@
 import React, {
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,7 +17,10 @@ import {
 import "./timeline-overview.css";
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
-const COLORS = { build: "#9d72c6", download: "#4a9fad" };
+const activitySeries = [
+  { key: "builds", label: "Builds", color: "#9d72c6" },
+  { key: "downloads", label: "Downloads", color: "#4a9fad" },
+];
 
 function concurrencyPath(points, start, extent, peak) {
   let last = 0;
@@ -31,7 +35,16 @@ function concurrencyPath(points, start, extent, peak) {
   return { line, area: `${line} L 1000 50 L 0 50 Z` };
 }
 
-export default function TimelineOverview({ model, view, setWindow }) {
+export default function TimelineOverview({
+  model,
+  view,
+  setWindow,
+  series = activitySeries,
+  label = "Run overview and time window",
+  compact = false,
+}) {
+  const gestureHelp = useId();
+  const keyboardHelp = useId();
   const plot = useRef(null);
   const gesture = useRef(null);
   const frame = useRef(null);
@@ -50,24 +63,20 @@ export default function TimelineOverview({ model, view, setWindow }) {
   const span = to - from;
   const full = !extent || span >= extent - minimum / 2;
   const percent = (time) => (extent ? ((time - start) / extent) * 100 : 0);
-  const peak = Math.max(1, model.stats.builds.peak, model.stats.downloads.peak);
+  const peak = Math.max(...series.map(({ key }) => model.stats[key].peak));
   const paths = useMemo(
-    () => [
-      {
-        kind: "download",
+    () =>
+      series.map(({ key, color }) => ({
+        key,
+        color,
         ...concurrencyPath(
-          model.stats.downloads.steps,
+          model.stats[key].steps,
           start,
           extent || 1,
-          peak,
+          peak || 1,
         ),
-      },
-      {
-        kind: "build",
-        ...concurrencyPath(model.stats.builds.steps, start, extent || 1, peak),
-      },
-    ],
-    [model, start, extent, peak],
+      })),
+    [model, series, start, extent, peak],
   );
   const ticks = useMemo(
     () => timeTicks(start, end, start, plotWidth),
@@ -245,40 +254,48 @@ export default function TimelineOverview({ model, view, setWindow }) {
     update.current(...next);
   }
 
+  const range = (
+    <output className="overview-range-value">
+      {rangeLabel}
+      {!full && <span> · {formatTime(span, precision)} window</span>}
+    </output>
+  );
   return (
     <section
-      className="timeline-overview"
-      aria-label="Run overview and time window"
+      className={compact ? "timeline-overview compact" : "timeline-overview"}
+      aria-label={label}
     >
       <div className="overview-heading">
-        <Text as="span" size="1" weight="bold">
-          Overview
-        </Text>
+        {!compact && (
+          <Text as="span" size="1" weight="bold">
+            Overview
+          </Text>
+        )}
         <div className="overview-legend" aria-label="Observed concurrency">
-          <span>
-            <i style={{ background: COLORS.build }} />
-            Builds
-          </span>
-          <span>
-            <i style={{ background: COLORS.download }} />
-            Downloads
-          </span>
-          <span className="overview-peak">
-            {peak === 1 &&
-            !model.stats.builds.peak &&
-            !model.stats.downloads.peak
-              ? "No timed activity"
-              : `${peak} peak lanes`}
-          </span>
+          {series.map(({ key, color, label }) => (
+            <span key={key}>
+              <i style={{ background: color }} />
+              {label}
+            </span>
+          ))}
+          {!compact && (
+            <span className="overview-peak">
+              {peak ? `Peak: ${peak}` : "No timed builds or downloads"}
+            </span>
+          )}
         </div>
-        <Button size="1" onClick={reset}>
-          Full run
-        </Button>
+        {compact ? (
+          range
+        ) : (
+          <Button size="1" onClick={reset}>
+            Full run
+          </Button>
+        )}
       </div>
       <div className="overview-range">
         <div
           ref={plot}
-          className={`overview-plot${dragging ? " is-dragging" : ""}`}
+          className={`overview-plot${full ? " is-full" : ""}${dragging ? " is-dragging" : ""}`}
           data-testid="overview-plot"
           onPointerDown={pointerDown}
           onPointerMove={pointerMove}
@@ -296,7 +313,7 @@ export default function TimelineOverview({ model, view, setWindow }) {
             viewBox="0 0 1000 54"
             preserveAspectRatio="none"
             role="img"
-            aria-label="Concurrent observed builds and downloads across the full run"
+            aria-label={`Concurrency across the full run: ${series.map(({ label, key }) => `${label} (peak ${model.stats[key].peak})`).join(", ")}`}
           >
             {[18, 34, 50].map((y) => (
               <line
@@ -309,16 +326,12 @@ export default function TimelineOverview({ model, view, setWindow }) {
               />
             ))}
             {paths.map((path) => (
-              <g key={path.kind}>
-                <path
-                  d={path.area}
-                  fill={COLORS[path.kind]}
-                  fillOpacity="0.16"
-                />
+              <g key={path.key}>
+                <path d={path.area} fill={path.color} fillOpacity="0.16" />
                 <path
                   d={path.line}
                   fill="none"
-                  stroke={COLORS[path.kind]}
+                  stroke={path.color}
                   strokeWidth="1.2"
                   vectorEffect="non-scaling-stroke"
                 />
@@ -351,7 +364,7 @@ export default function TimelineOverview({ model, view, setWindow }) {
               aria-valuemax={Math.max(0, extent - span)}
               aria-valuenow={from - start}
               aria-valuetext={`${rangeLabel}, ${formatTime(span, precision)} wide`}
-              aria-describedby="overview-gesture-help overview-keyboard-help"
+              aria-describedby={`${gestureHelp} ${keyboardHelp}`}
               onKeyDown={(event) => keyboard(event)}
             />
             <div
@@ -365,7 +378,7 @@ export default function TimelineOverview({ model, view, setWindow }) {
               aria-valuemax={Math.max(0, to - start - minimum)}
               aria-valuenow={from - start}
               aria-valuetext={`${formatTime(from - start, precision)} into run`}
-              aria-describedby="overview-keyboard-help"
+              aria-describedby={keyboardHelp}
               onKeyDown={(event) => keyboard(event, "start")}
             >
               <span aria-hidden="true" />
@@ -381,7 +394,7 @@ export default function TimelineOverview({ model, view, setWindow }) {
               aria-valuemax={extent}
               aria-valuenow={to - start}
               aria-valuetext={`${formatTime(to - start, precision)} into run`}
-              aria-describedby="overview-keyboard-help"
+              aria-describedby={keyboardHelp}
               onKeyDown={(event) => keyboard(event, "end")}
             >
               <span aria-hidden="true" />
@@ -396,21 +409,20 @@ export default function TimelineOverview({ model, view, setWindow }) {
           ))}
         </div>
       </div>
-      <div className="overview-footer">
-        <output className="overview-range-value">
-          {rangeLabel}
-          <span> · {formatTime(span, precision)} window</span>
-        </output>
-        <Text as="span" size="1" color="gray">
-          Double-click to reset
-        </Text>
-      </div>
-      <span className="overview-sr-only" id="overview-gesture-help">
+      {!compact && (
+        <div className="overview-footer">
+          {range}
+          <Text as="span" size="1" color="gray">
+            Double-click to reset
+          </Text>
+        </div>
+      )}
+      <span className="overview-sr-only" id={gestureHelp}>
         Drag the window to pan. Drag a handle to adjust its boundary. Shift-drag
         to select a new range. Click outside the window to recenter it.
         Double-click to reset the full run.
       </span>
-      <span className="overview-sr-only" id="overview-keyboard-help">
+      <span className="overview-sr-only" id={keyboardHelp}>
         Arrow keys adjust one percent of the run. Hold Shift for a finer
         adjustment. Home and End move to the allowed bounds. Escape cancels a
         drag.

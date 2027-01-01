@@ -242,13 +242,17 @@ export function elapsed(item, now) {
   return start === null || end === null ? null : Math.max(0, end - start);
 }
 export function concurrency(rows, kind) {
+  return intervalConcurrency(
+    rows.flatMap((row) => (row.kind === kind ? row.intervals : [])),
+  );
+}
+export function intervalConcurrency(intervals) {
   const deltas = new Map();
-  for (const row of rows)
-    if (row.kind === kind)
-      for (const interval of row.intervals) {
-        deltas.set(interval.start, (deltas.get(interval.start) || 0) + 1);
-        deltas.set(interval.end, (deltas.get(interval.end) || 0) - 1);
-      }
+  for (const { start, end } of intervals) {
+    if (end <= start) continue;
+    deltas.set(start, (deltas.get(start) || 0) + 1);
+    deltas.set(end, (deltas.get(end) || 0) - 1);
+  }
   let value = 0,
     peak = 0;
   const steps = [...deltas]
@@ -260,6 +264,54 @@ export function concurrency(rows, kind) {
     });
   return { peak, steps };
 }
+function isActiveActivity(state) {
+  return (
+    !TERMINAL.has(normalizedStatus(state)) &&
+    [
+      "running",
+      "building",
+      "downloading",
+      "uploading",
+      "importing",
+      "evaluating",
+      "planning",
+      "waiting",
+      "active",
+    ].includes(state)
+  );
+}
+
+function hasTiming(activity) {
+  return (
+    timestamp(activity.startedAt) !== null &&
+    (timestamp(activity.finishedAt) !== null ||
+      finite(activity.durationSeconds) !== null ||
+      isActiveActivity(activity.status))
+  );
+}
+
+// The planner often has no intervals of its own, even on a completed run.
+export function defaultActivityJob(jobs, activities) {
+  const timed = new Set();
+  for (const item of activities) {
+    if (hasTiming(item))
+      timed.add(item.jobKey || `${item.jobId}:${item.attemptId ?? "1"}`);
+  }
+  const withTime = jobs.filter(
+    (job) =>
+      timed.has(job.key) ||
+      timed.has(`${job.id}:${job.attemptId}`) ||
+      job.phases?.some(hasTiming),
+  );
+  const choices = withTime.length ? withTime : jobs;
+  return (
+    choices.find((job) => statusOf(job) === "running") ||
+    choices.find((job) => statusOf(job) === "failed") ||
+    choices.find((job) => job.kind === "package") ||
+    choices[0]
+  );
+}
+
 export function activityModel(activities, job, run, now) {
   const matched = activities.filter(
     (activity) =>
@@ -295,19 +347,7 @@ export function activityModel(activities, job, run, now) {
           : phaseKind[activity.kind] || "request";
     const state = activity.status || "unknown";
     const parent = job || run || {};
-    const active =
-      !TERMINAL.has(normalizedStatus(state)) &&
-      [
-        "running",
-        "building",
-        "downloading",
-        "uploading",
-        "importing",
-        "evaluating",
-        "planning",
-        "waiting",
-        "active",
-      ].includes(state);
+    const active = isActiveActivity(state);
     let end = timestamp(activity.finishedAt);
     if (end === null && start !== null) {
       const measured = finite(activity.durationSeconds);

@@ -35,6 +35,11 @@
   margin-left: auto;
   font-size: 11px;
 }
+.pt-head .pt-actions {
+  min-height: 20px;
+  width: min(100%, 260px);
+  justify-content: flex-end;
+}
 .pt-actions button {
   color: var(--report-accent);
   font-weight: 600;
@@ -245,6 +250,9 @@
 @media (max-width: 980px) {
   .pt-actions {
     margin-left: 0;
+  }
+  .pt-head .pt-actions {
+    justify-content: flex-start;
   }
   .pt-row {
     grid-template-columns: minmax(110px, 32%) minmax(0, 1fr) 55px;
