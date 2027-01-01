@@ -6,36 +6,35 @@ exception Stop_fixture
 
 let check condition message = if not condition then failwith message
 
-let child_script =
-  {|import os, pathlib, signal, sys, time
-mode, marker = sys.argv[1:]
-stopping = False
-def terminate(signum, frame):
-    global stopping
-    stopping = True
-signal.signal(signal.SIGTERM, signal.SIG_IGN if mode == "ignore" else terminate)
-print(os.getpid(), flush=True)
-if mode == "closed":
-    os.close(1)
-    os.close(2)
-    pathlib.Path(marker + ".ready").write_text("ready")
-if mode == "natural":
-    pathlib.Path(marker).write_text("finished")
-    sys.exit(0)
-# A broken cleanup must not leave this fixture running indefinitely.
-deadline = time.monotonic() + 3
-while not stopping and time.monotonic() < deadline:
-    time.sleep(0.005)
-if stopping:
-    if mode != "closed":
-        print("terminating", flush=True)
-    time.sleep(0.1)
-    pathlib.Path(marker).write_text("finished")
-    sys.exit(0)
-sys.exit(3)
-|}
+(* Report the PID only once the signal handler is installed. *)
+let child mode marker =
+  let stopping = ref false in
+  Sys.set_signal
+    Sys.sigterm
+    (if mode = "ignore"
+     then Sys.Signal_ignore
+     else Signal_handle (fun _ -> stopping := true));
+  Printf.printf "%d\n%!" (Unix.getpid ());
+  let mark path =
+    Out_channel.with_open_bin path (fun oc -> output_string oc "finished")
+  in
+  if mode = "closed"
+  then (
+    Unix.close Unix.stdout;
+    Unix.close Unix.stderr;
+    mark (marker ^ ".ready"));
+  if mode <> "natural"
+  then (
+    (* A broken cleanup must not leave the fixture alive indefinitely. *)
+    ignore (Unix.alarm 3);
+    while not !stopping do
+      Unix.sleepf 0.005
+    done;
+    if mode <> "closed" then print_endline "terminating";
+    Unix.sleepf 0.1);
+  mark marker
 
-let test env python mode =
+let test env mode =
   let check condition message = check condition (mode ^ ": " ^ message) in
   let marker = Filename.temp_file "nix-ci-backend-" ".finished" in
   Sys.remove marker;
@@ -64,7 +63,7 @@ let test env python mode =
       (Eio.Stdenv.process_mgr env)
       ~cancel_grace:(clock, if mode = "ignore" then 0.25 else 1.)
       ~on_stdout
-      [ python; "-u"; "-c"; child_script; mode; marker ]
+      [ Sys.executable_name; "--child"; mode; marker ]
   in
   let ensure_reaped () =
     match !pid with
@@ -126,11 +125,13 @@ let test env python mode =
          check (Sys.file_exists marker) "Child did not finish graceful cleanup")
 
 let () =
-  let python = Sys.argv.(1) in
-  Eio_main.run (fun env ->
-    List.iter
-      (test env python)
-      [ "callback"; "closed"; "ignore"; "cancel"; "natural" ]);
-  print_endline
-    "backend: graceful cancellation, consumer failures, exit and escalation \
-     passed"
+  match Sys.argv with
+  | [| _; "--child"; mode; marker |] -> child mode marker
+  | _ ->
+    Eio_main.run (fun env ->
+      List.iter
+        (test env)
+        [ "callback"; "closed"; "ignore"; "cancel"; "natural" ]);
+    print_endline
+      "backend: graceful cancellation, consumer failures, exit and escalation \
+       passed"

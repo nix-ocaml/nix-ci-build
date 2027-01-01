@@ -273,12 +273,17 @@ large plan graphs in the artifact, with only the compact matrices in job
 outputs. Split oversized sets into separate workflow runs if necessary. See
 [GitHub's matrix limits](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymatrix).
 
-Run the local smoke test with real Nix and isolated stores:
+Run the three smoke tests from the repository root. Each uses real Nix
+with private stores and retains its logs in a fresh directory.
 
 ```sh
 nix develop -c dune build bin/main.exe
-nix develop -c python3 -B test/shared_plan_real.py \
+nix develop -c dune exec test/shared_plan_real.exe -- \
   _build/default/bin/main.exe --directory "$PWD/shared-plan-test-reports"
+nix develop -c dune exec test/shared_runner_real.exe -- \
+  _build/default/bin/main.exe --directory "$PWD/shared-runner-test-reports"
+nix develop -c dune exec test/shared_cancel_real.exe -- \
+  _build/default/bin/main.exe --directory "$PWD/shared-cancel-test-reports"
 ```
 
 ## Bounded comparison with real packages
@@ -302,7 +307,8 @@ Run it on Linux after building the tool:
 
 ```sh
 nix build --accept-flake-config
-python3 -B test/shared_plan_benchmark.py result/bin/nix-ci-build \
+nix develop -c dune exec test/shared_plan_benchmark.exe -- --self-test
+_build/default/test/shared_plan_benchmark.exe result/bin/nix-ci-build \
   --directory "$PWD/shared-plan-benchmark"
 ```
 
@@ -315,7 +321,7 @@ Pass an immutable source from the exact nix-overlays checkout being tested:
 
 ```sh
 overlay_snapshot=$(nix flake archive --json /path/to/nix-overlays | jq -r .path)
-python3 -B test/shared_plan_benchmark.py result/bin/nix-ci-build \
+_build/default/test/shared_plan_benchmark.exe result/bin/nix-ci-build \
   --scenario musl-lwt --nix-overlays-ref "path:$overlay_snapshot" \
   --directory "$PWD/shared-musl-benchmark"
 ```
