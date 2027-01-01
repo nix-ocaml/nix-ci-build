@@ -84,7 +84,7 @@ jobs:
           NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
         run: |
           python3 .nix-ci-build/ci/github.py --config "$CONFIG" bootstrap export \
-            --flake "path:$PWD/.nix-ci-build#packages.x86_64-linux.default" \
+            --flake "path:$PWD/.nix-ci-build#packages.x86_64-linux.default^out" \
             --tool tool --report plan
       - name: Save the builder for Linux workers and reporting
         id: tool-artifact
@@ -150,7 +150,7 @@ jobs:
           NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
         run: |
           python3 .nix-ci-build/ci/github.py --config plan/workflow-config.json bootstrap export \
-            --flake "path:$PWD/.nix-ci-build#packages.$SYSTEM.default" \
+            --flake "path:$PWD/.nix-ci-build#packages.$SYSTEM.default^out" \
             --tool tool --report tool
       - name: Save the signed builder
         uses: actions/upload-artifact@v7
