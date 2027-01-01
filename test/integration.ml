@@ -117,6 +117,7 @@ let () =
   in
   jsonl_tests test;
   Reporting.tests test;
+  Interactive_reports.tests test;
   Progress.tests test;
   Building.tests test;
   Cancellation.tests test;
