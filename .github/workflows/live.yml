@@ -1,8 +1,16 @@
 name: Live reporting
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - '.dockerignore'
+      - '.github/workflows/live.yml'
+      - 'live/**'
+      - 'proto/**'
   pull_request:
     paths:
+      - '.dockerignore'
       - '.github/workflows/live.yml'
       - 'package.json'
       - 'live/**'
@@ -54,6 +62,20 @@ jobs:
       - name: Verify authenticated delivery
         if: steps.collector.outcome == 'success'
         run: node live/gha-smoke.mjs verify
+      - name: Boot the production image offline
+        run: |
+          docker build --tag live-test --file live/Dockerfile .
+          openssl genrsa -out "$RUNNER_TEMP/test.pem" 2048
+          python3 - <<'PY' > "$RUNNER_TEMP/fly.env"
+          import tomllib
+          with open("live/fly.toml", "rb") as config:
+              for key, value in tomllib.load(config)["env"].items():
+                  print(f"{key}={value}")
+          PY
+          docker run --rm --network none -i --tmpfs /data \
+            --env-file "$RUNNER_TEMP/fly.env" \
+            --volume "$RUNNER_TEMP/test.pem:/run/github-app.pem" \
+            live-test node --input-type=module < live/ci/verify-image.mjs
       - name: Upload transport evidence
         if: always()
         uses: actions/upload-artifact@v7
@@ -64,3 +86,26 @@ jobs:
             ${{ runner.temp }}/nix-ci-live-gha/evidence.json
             ${{ runner.temp }}/live-collector.log
           if-no-files-found: ignore
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.repository == 'nix-ocaml/nix-ci-build' && github.ref == 'refs/heads/master' && vars.FLY_LIVE_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: fly-live
+      url: https://nix-ci-build-live.fly.dev
+    concurrency:
+      group: fly-live
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa
+        with:
+          version: '0.5.46'
+      - name: Deploy the collector and dashboard
+        run: flyctl deploy --config live/fly.toml --remote-only --ha=false
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}

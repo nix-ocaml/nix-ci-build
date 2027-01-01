@@ -29,6 +29,10 @@ async function fixture(t) {
     if (path === '/login/oauth/access_token') return response({ access_token: body.code, expires_in: 28800, refresh_token: `refresh-${body.code}`, refresh_token_expires_in: 15_552_000 });
     if (path === '/user') return response({ id: user === 'alice' ? 7 : 8, login: user, name: user === 'alice' ? 'Alice' : 'Bob' });
     if (path === '/app') return response({ slug: 'nix-ci-build-test' });
+    if (path === '/app/installations') return response(state.installed ? [installation] : []);
+    if (path === '/installation/repositories') return response({ repositories });
+    if (path === '/app/hook/deliveries') return response([]);
+    if (path === '/app/installations/100/access_tokens' && !body.repository_ids) return response({ token: 'inventory' });
     if (path === '/user/installations') {
       await state.beforeUserList?.();
       return response({ installations: state.installed ? [installation] : [] });
@@ -94,6 +98,31 @@ function invoke(client, method, body, token) {
   const metadata = new grpc.Metadata(); metadata.set('authorization', `Bearer ${token}`);
   return new Promise((resolve, reject) => client[method](body, metadata, { deadline: Date.now() + 5000 }, (error, value) => error ? reject(error) : resolve(value)));
 }
+
+test('external listeners require GitHub with HTTPS and OIDC', async () => {
+  const host = '0.0.0.0';
+  const auth = { mode: 'oidc' };
+  await assert.rejects(startCollector({ host, auth }), /External listeners/);
+  await assert.rejects(startCollector({ host, auth, githubApp: { mode: 'github', publicUrl: 'http://localhost' } }), /External listeners/);
+  await assert.rejects(startCollector({ host, auth: { mode: 'dev' }, githubApp: { mode: 'github', publicUrl: 'https://example.org' } }), /External listeners/);
+});
+
+test('sync health requires an explicit admin ID and filters repository names using active access', async t => {
+  const f = await fixture(t);
+  const url = '/api/admin/health';
+  assert.equal((await f.request(url)).status, 401);
+  const bob = await f.login('bob');
+  assert.equal(bob.session.isAdmin, false);
+  f.config.githubApp.adminIds = ['7'];
+  const alice = await f.login('alice');
+  assert.equal(alice.session.isAdmin, true);
+  assert.equal((await f.request(url, { headers: { cookie: bob.cookie } })).status, 403);
+  const health = await (await f.request(url, { headers: { cookie: alice.cookie } })).json();
+  assert.ok(health.deliveries.lastSuccess);
+  assert.ok(health.installations.lastSuccess);
+  assert.deepEqual(health.repositories.map(r => r.repository), ['team/alpha']);
+  assert.doesNotMatch(JSON.stringify(health), /beta|token|credentials|installation-1/);
+});
 
 test('GitHub service discovers durable runs before telemetry and isolates two users in the same team', async t => {
   const f = await fixture(t);

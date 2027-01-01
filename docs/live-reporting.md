@@ -139,11 +139,12 @@ report without changing the uploader's acknowledgement cursor.
 All workflows observed in connected repositories are available; workflows that
 never report Nix activity retain their GitHub job view.
 
-Connecting also imports recent workflow attempts, so an existing repository
-does not start with an empty dashboard. A bounded background scan checks up to
-30 recent runs from one connected repository per tick, at most once per minute
-per repository. This repairs missed discovery webhooks; it does not backfill
-the repository's entire history or manufacture package telemetry for old runs.
+On first connection, the dashboard imports the latest attempts of up to 30
+runs. Subsequent scans page back to the previous successful scan with five
+minutes of overlap. Each tick reads up to four pages for one repository.
+SQLite records progress so recovery can continue across restarts. Discovery
+fills gaps in the run list. Earlier attempts and expired reports may remain
+unavailable.
 
 The collector reads only structured JSON and event files in recognized
 workflow archives. It skips expired files and archives over 64 MiB, and
@@ -190,8 +191,10 @@ and [user-accessible installation repositories endpoint](https://docs.github.com
 | `NIX_CI_LIVE_GITHUB_PRIVATE_KEY_FILE` | Path to the App's downloaded RSA PEM key. |
 | `NIX_CI_LIVE_GITHUB_WEBHOOK_SECRET` | Webhook HMAC secret, at least 32 bytes. |
 | `NIX_CI_LIVE_SESSION_SECRET` | Stable random secret, at least 32 bytes, used to encrypt stored GitHub credentials. Keep it with the database across restarts. |
+| `NIX_CI_LIVE_ADMIN_IDS` | Optional comma-separated numeric GitHub user IDs for the sync health panel under Connections. |
+| `NIX_CI_LIVE_BIND` | Defaults to `127.0.0.1`. Use `0.0.0.0` behind a TLS proxy with GitHub access mode, an HTTPS origin and OIDC. |
 
-Both listeners still bind to loopback. Forward the public dashboard origin to
+Both listeners default to loopback. Forward the public dashboard origin to
 HTTP port 8799 through a TLS reverse proxy, and use a separate HTTP/2 endpoint
 for gRPC port 50051 (or route the protobuf service path to that port).
 The existing ingestion-only ngrok example does not route the browser or webhook
@@ -205,14 +208,66 @@ persist in the same SQLite database as builds. API responses and live events
 are filtered by numeric repository ID. GitHub access is refreshed at most every
 five minutes while viewing; signed installation changes invalidate it immediately.
 If permission refresh fails, the service stops returning new private build data
-until it can verify access again. Installation tokens are short-lived and scoped
+until it can verify access again. Actions tokens are short-lived and scoped
 to the repository being reconciled. A disconnected repository's historical data
 stays in SQLite but is not visible through its former connection.
 
-The service remains a single collector with durable SQLite storage. It does
-not yet schedule remote runners or collect raw log streams. Those can build on
-the same run/job identities and versioned protobuf service without changing
-the package-set planner.
+## Recovery after an interruption
+
+At startup and every minute, the collector scans the App's
+[delivery history](https://docs.github.com/en/rest/apps/webhooks) for failures
+within the last 72 hours. It follows pagination, groups attempts by delivery
+GUID, and requests up to ten redeliveries per pass with exponential backoff
+and five attempts per GUID. Recovery requires a successful delivery in
+GitHub's history. A queued retry still counts as outstanding.
+
+The collector also checks installations at startup and every five minutes.
+It uses a metadata-only token per installation to check repository selection.
+Only a user's own OAuth grant can give that user access. An incomplete scan
+leaves the previous inventory intact.
+
+Administrators can open **Connections → GitHub sync health** to check the
+last successful scans, delivery counts, and run discovery for repositories
+they can access. Check **Advanced → Recent deliveries** in the GitHub App
+settings if retries are exhausted. Recovery depends on GitHub retaining the
+relevant runs, deliveries and artifacts.
+
+## Deploy on Fly.io
+
+The [Fly configuration](../live/fly.toml) runs one always-on Machine in
+`iad` with one shared CPU, 1 GB RAM and a 1 GB encrypted volume for
+`/data/events.sqlite`. Keep a single writer. A deploy briefly interrupts
+the dashboard and reporter while the Machine restarts. Fly terminates TLS
+for the dashboard on port 443 and [native HTTP/2](https://docs.fly.io/networking/services)
+for gRPC on port 50051.
+
+Use the app's HTTPS origin for the GitHub App settings above. Store the
+completed environment file and PEM outside the checkout. With Node 24 and
+`flyctl` signed in to the app's organization, run from the repository root
+
+```sh
+node live/ci/stage-fly-secrets.mjs ~/.config/nix-ci-build/fly/github-app.env
+flyctl deploy --config live/fly.toml --remote-only --ha=false
+flyctl checks list --app nix-ci-build-live
+curl -fsS https://nix-ci-build-live.fly.dev/healthz
+```
+
+The staging command imports only the App credentials, admin IDs and session
+secret via stdin. Fly writes the decoded PEM to `/run/github-app.pem` at boot.
+The entrypoint grants the unprivileged Node process access to the key and
+volume. Keep the session secret stable across releases.
+
+Sign in and install the App on the selected repositories. For live reporting,
+set `NIX_CI_LIVE_URL` to `https://nix-ci-build-live.fly.dev` and
+`NIX_CI_LIVE_ENDPOINT` to `https://nix-ci-build-live.fly.dev:50051`.
+
+After verifying the first deployment, enable automatic releases by setting the
+repository variable `FLY_LIVE_DEPLOY` to `true`. Restrict the `fly-live` GitHub
+environment to the `master` branch and store an app-scoped
+[Fly deploy token](https://docs.fly.io/launch/continuous-deployment-with-github-actions)
+there as `FLY_API_TOKEN`. The live reporting workflow tests changes, boots
+the production image offline, then deploys successful pushes to `master`
+that affect the service. Pull requests use disposable credentials in tests.
 
 ## Development
 

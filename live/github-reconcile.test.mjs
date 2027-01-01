@@ -219,7 +219,7 @@ test('discovery reads at most thirty recent runs and skips disconnected reposito
   assert.ok(snapshots.every(snapshot => snapshot.source === 'discovery' && snapshot.jobsTruncated));
   assert.equal(calls, 1);
   connected = false;
-  assert.deepEqual(await read.discover(repositories), []);
+  assert.equal(await read.discover(repositories), null);
   assert.equal(calls, 1);
   assert.equal(tokens, 1);
 });

@@ -33,6 +33,8 @@ export function githubAppConfigFromEnv(env = process.env) {
     throw new Error('NIX_CI_LIVE_PUBLIC_URL must be an HTTPS origin (HTTP is allowed only on loopback)');
   }
   if (!validId(config.appId)) throw new Error('NIX_CI_LIVE_GITHUB_APP_ID must be a positive integer');
+  config.adminIds = (env.NIX_CI_LIVE_ADMIN_IDS || '').split(',').map(id => id.trim()).filter(Boolean);
+  if (!config.adminIds.every(validId)) throw new Error('NIX_CI_LIVE_ADMIN_IDS must contain numeric GitHub user IDs');
   if (Buffer.byteLength(config.sessionSecret) < 32) throw new Error('NIX_CI_LIVE_SESSION_SECRET must contain at least 32 bytes');
   if (Buffer.byteLength(config.webhookSecret) < 32) throw new Error('NIX_CI_LIVE_GITHUB_WEBHOOK_SECRET must contain at least 32 bytes');
   config.publicUrl = url.origin;
@@ -147,11 +149,12 @@ export class GitHubApp {
     return `${payload}.${sign('RSA-SHA256', Buffer.from(payload), this.privateKey).toString('base64url')}`;
   }
 
-  async request(path, token, { method = 'GET', body, oauth = false } = {}) {
+  async request(path, token, { method = 'GET', body, oauth = false, signal, onHeaders } = {}) {
     const url = oauth ? 'https://github.com/login/oauth/access_token' : `https://api.github.com${path}`;
     let response;
     try {
-      response = await this.fetch(url, { method, redirect: 'error', signal: AbortSignal.timeout(8000),
+      response = await this.fetch(url, { method, redirect: 'error',
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
         headers: { accept: oauth ? 'application/json' : 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'nix-ci-build-live',
           ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
         ...(body ? { body: JSON.stringify(body) } : {}),
@@ -164,7 +167,9 @@ export class GitHubApp {
       error.githubStatus = response.status;
       throw error;
     }
+    onHeaders?.(response.headers);
     const raw = await response.text();
+    if (!raw && response.status === 202) return null;
     if (Buffer.byteLength(raw) > 4 * 1024 * 1024) throw new GitHubAccessError('GitHub response exceeded its size limit', 502);
     try { return JSON.parse(raw); } catch { throw new GitHubAccessError('GitHub returned an invalid response', 502); }
   }
@@ -198,16 +203,54 @@ export class GitHubApp {
     try { return await task; } finally { this.pendingCredentials.delete(userId); }
   }
 
-  async pages(path, token, field) {
+  async pages(path, token, field, signal) {
     const rows = [];
     for (let page = 1; page <= 1000; page++) {
-      const response = await this.request(`${path}?per_page=100&page=${page}`, token);
-      const values = response[field];
+      const response = await this.request(`${path}?per_page=100&page=${page}`, token, { signal });
+      const values = field ? response[field] : response;
       if (!Array.isArray(values)) throw new GitHubAccessError('GitHub returned an invalid repository list', 502);
       rows.push(...values);
-      if (values.length < 100) return rows;
+      if (values.length < 100) {
+        if (field && response.total_count != null && rows.length !== response.total_count)
+          throw new GitHubAccessError('GitHub returned an incomplete list', 502);
+        return rows;
+      }
     }
     throw new GitHubAccessError('GitHub returned too many repository pages', 502);
+  }
+
+  // Refresh the App's installation inventory independently of signed-in users.
+  // This can remove user grants, but only a user-specific OAuth read can add one.
+  async reconcileInstallations(signal) {
+    const generation = this.accessGeneration;
+    const installations = await this.pages('/app/installations', this.appJwt(), undefined, signal);
+    const snapshot = [];
+    for (const installation of installations) {
+      if (!validInstallation(installation) || String(installation.app_id) !== String(this.config.appId))
+        throw new GitHubAccessError('Unexpected GitHub installation', 502);
+      let repositories = [];
+      if (!installation.suspended_at) {
+        const grant = await this.request(`/app/installations/${installation.id}/access_tokens`, this.appJwt(), {
+          method: 'POST', body: { permissions: { metadata: 'read' } }, signal,
+        });
+        if (!grant?.token) throw new GitHubAccessError('Missing installation token', 502);
+        repositories = await this.pages('/installation/repositories', grant.token, 'repositories', signal);
+        if (!repositories.every(validRepo)) throw new GitHubAccessError('Unexpected installation repository', 502);
+      }
+      snapshot.push({ installation, repositories });
+    }
+    // A newer signed lifecycle change wins over any in-flight scan.
+    if (signal?.aborted || this.accessGeneration !== generation)
+      throw new GitHubAccessError('Installation list changed during refresh', 503);
+    const changed = this.store.replaceInventory(snapshot);
+    for (const id of changed) this.invalidateTokens(id);
+    return changed.length > 0;
+  }
+
+  invalidateTokens(id) {
+    this.accessGeneration++;
+    this.installationGeneration.set(id, (this.installationGeneration.get(id) || 0) + 1);
+    for (const key of this.installationTokens.keys()) if (key.startsWith(`${id}:`)) this.installationTokens.delete(key);
   }
 
   async refreshUser(userId) {
@@ -304,9 +347,7 @@ export class GitHubApp {
     if (!['installation', 'installation_repositories'].includes(event) || !validInstallation(payload.installation)) return false;
     const installation = payload.installation, id = String(installation.id);
     if (installation.app_id && String(installation.app_id) !== String(this.config.appId)) return false;
-    this.accessGeneration++;
-    this.installationGeneration.set(id, (this.installationGeneration.get(id) || 0) + 1);
-    for (const key of this.installationTokens.keys()) if (key.startsWith(`${id}:`)) this.installationTokens.delete(key);
+    this.invalidateTokens(id);
     return this.store.transaction(() => {
       const previous = this.store.installation(id);
       this.store.upsertInstallation(installation);

@@ -189,11 +189,12 @@ export function createGithubReader({ token, tokenProvider, isRepositoryConnected
     return combined > 0;
   };
 
-  read.discover = async function discover(identity, { signal } = {}) {
+  read.discover = async function discover(identity, { signal, pageNumber = 1 } = {}) {
     if (!/^[\w.-]+\/[\w.-]+$/.test(identity.repository) || !/^[1-9]\d*$/.test(identity.repositoryId)) throw new Error('Invalid GitHub repository identity');
     const bearer = await access(identity);
-    if (!bearer) return [];
-    const page = await get(`/repos/${identity.repository}/actions/runs?per_page=30`, signal, bearer, identity);
+    if (!bearer) return null;
+    const suffix = pageNumber === 1 ? '' : `&page=${pageNumber}`;
+    const page = await get(`/repos/${identity.repository}/actions/runs?per_page=30${suffix}`, signal, bearer, identity);
     if (!Array.isArray(page.workflow_runs)) throw new Error('GitHub returned an invalid workflow list');
     return page.workflow_runs.slice(0, 30).map(run => {
       if (String(run.repository?.id) !== identity.repositoryId) throw new Error('GitHub returned a different repository');
@@ -209,7 +210,7 @@ export function createGithubReader({ token, tokenProvider, isRepositoryConnected
 
 export function startGithubReconciler({
   store, onChange = () => {}, token, tokenProvider, isRepositoryConnected = () => true, intervalMs = 30000,
-  listRepositories, discoveryIntervalMs = 60000, now = () => Date.now(),
+  listRepositories, sync, discoveryIntervalMs = 60000, now = () => Date.now(),
   onWarning = message => console.warn(message),
   fetchImpl = fetch,
 } = {}) {
@@ -242,23 +243,39 @@ export function startGithubReconciler({
     if (!identity) return;
     const previous = discovery.get(identity.repositoryId);
     discovery.set(identity.repositoryId, { count: previous?.count || 0, retryAt: now() + discoveryIntervalMs });
+    const scope = 'repo:' + identity.repositoryId;
     try {
-      const snapshots = await read.discover(identity, { signal: controller.signal });
-      if (stopped) return;
-      // The endpoint returns only the latest attempt of the last 30 runs. This
-      // bounded repair path fills discovery gaps; detailed reads own known runs.
+      // Seed a newly connected repository with one page. Subsequent scans
+      // overlap the last complete scan and can span multiple ticks/restarts.
+      const previousScan = sync?.progress(scope);
+      const started = previousScan?.started ?? now();
+      const since = previousScan?.succeeded && previousScan.succeeded - 5 * 60_000;
       const known = new Set(store.listRuns().map(run => `${run.repositoryId}:${run.runId}:${run.runAttempt}`));
-      for (const snapshot of snapshots) {
-        const metadata = snapshot.metadata;
-        const key = `${metadata.repositoryId}:${metadata.runId}:${metadata.runAttempt}`;
-        if (known.has(key)) continue;
-        const result = store.updateGithub(runKey(metadata), snapshot);
-        known.add(key);
-        if (result.changed) onChange(result);
+      let pageNumber = previousScan?.next_page ?? 1;
+      for (let pages = 0; pages < 4; pages++, pageNumber++) {
+        const snapshots = await read.discover(identity, { signal: controller.signal, pageNumber });
+        // A disconnected repository is not a successful empty scan.
+        if (stopped || !snapshots) return;
+        let count = 0;
+        for (const snapshot of snapshots) {
+          const metadata = snapshot.metadata;
+          const key = `${metadata.repositoryId}:${metadata.runId}:${metadata.runAttempt}`;
+          if (known.has(key)) continue;
+          const result = store.updateGithub(runKey(metadata), snapshot);
+          known.add(key);
+          if (result.changed) { onChange(result); count++; }
+        }
+        const done = !since || snapshots.length < 30 || snapshots.some(s => s.run.createdAt && s.run.createdAt < since);
+        sync?.advance(scope, started, done ? null : pageNumber + 1, count);
+        if (done) {
+          sync?.success(scope, started);
+          break;
+        }
       }
       discovery.set(identity.repositoryId, { count: 0, retryAt: now() + discoveryIntervalMs });
     } catch (error) {
       if (stopped) return;
+      sync?.failure(scope);
       const count = (previous?.count || 0) + 1;
       const backoff = Math.max(discoveryIntervalMs, error.retryAfterMs || 0, Math.min(300000, intervalMs * 2 ** Math.min(count, 4)));
       discovery.set(identity.repositoryId, { count, retryAt: now() + backoff });

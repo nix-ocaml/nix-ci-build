@@ -48,8 +48,9 @@ export function verifyWebhook(body, signature, secret) {
 }
 
 /** HTTP account lifecycle is separate from the OIDC-authenticated reporter. */
-export function createService({ app, config, store, onChange, onAccessChange = () => {} }) {
+export function createService({ app, config, store, sync, onChange, onAccessChange = () => {} }) {
   const mode = app ? 'github' : 'local';
+  const isAdmin = account => !!(account && config?.adminIds?.includes(String(account.user.id)));
   if (app) store.db.exec(`CREATE TABLE IF NOT EXISTS service_webhook_deliveries (
     id TEXT PRIMARY KEY, digest TEXT NOT NULL, received_at INTEGER NOT NULL
   ) STRICT`);
@@ -71,7 +72,7 @@ export function createService({ app, config, store, onChange, onAccessChange = (
     const base = { mode, user: null, connections: [], signInUrl: app ? '/auth/github' : null, installUrl: null };
     if (!account) return base;
     const connection = await app.connections(account, { refresh });
-    return { ...base, ...connection, user: account.user, csrfToken: account.csrfToken, installUrl: await app.installUrl() };
+    return { ...base, ...connection, user: account.user, isAdmin: isAdmin(account), csrfToken: account.csrfToken, installUrl: await app.installUrl() };
   }
 
   function mutation(request) {
@@ -114,6 +115,14 @@ export function createService({ app, config, store, onChange, onAccessChange = (
 
   async function route(request, response, url) {
     switch (url.pathname) {
+      case '/api/admin/health': {
+        requireMethod(request, 'GET');
+        const account = session(request);
+        if (!sync || !isAdmin(account)) throw new HttpError(403, 'Administrator access required');
+        const ids = await app.repositoryIds(account);
+        json(response, 200, sync.health(app.connectedRepositories().filter(item => ids.has(item.repositoryId))));
+        return true;
+      }
       case '/api/session':
         requireMethod(request, 'GET');
         json(response, 200, await sessionPayload(request));

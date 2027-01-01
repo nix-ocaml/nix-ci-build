@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Button, Heading } from "@radix-ui/themes";
 import { Choice, SearchField, ToolButton } from "./controls.jsx";
+import { SyncHealth } from "./sync-health.jsx";
 import {
   avatarUrl,
   repositoriesFor,
@@ -366,6 +367,7 @@ export function ConnectionsPanel({
           </span>
         </div>
       )}
+      {session.isAdmin && <SyncHealth key={session.user.id} />}
       <div className="connections-footnote">
         <strong>You stay in control.</strong>
         <span>

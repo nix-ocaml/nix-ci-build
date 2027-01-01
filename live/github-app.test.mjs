@@ -53,6 +53,57 @@ async function login(app, returnTo = '/') {
   return { ...result, start, cookie: cookieHeader(result.cookies) };
 }
 
+test('complete installation scans repair lost access events and never grant new user access', async t => {
+  const { app, data } = fixture(t);
+  const { session } = await login(app);
+  assert.ok(await app.installationToken({ repository: repo.full_name, repositoryId: '101' }));
+  const second = { id: 102, full_name: 'our-team/second', private: true };
+  let items = [repo, second];
+  let total = 2;
+  data.onFetch = ({ url, body, options }) => {
+    if (url.pathname === '/app/installations') return response(data.installations);
+    if (url.pathname === '/app/installations/10/access_tokens') {
+      assert.deepEqual(body, { permissions: { metadata: 'read' } });
+      return response({ token: 'inventory-only' });
+    }
+    if (url.pathname === '/installation/repositories') {
+      assert.equal(options.headers.authorization, 'Bearer inventory-only');
+      return response({ repositories: items, total_count: total });
+    }
+  };
+  assert.ok(await app.reconcileInstallations());
+  assert.equal(app.installationTokens.size, 0);
+  assert.deepEqual([...await app.repositoryIds(session)], ['101']);
+  assert.equal(app.connectedRepositories().length, 2);
+  items = [second];
+  await assert.rejects(app.reconcileInstallations(), /incomplete/);
+  assert.equal(app.connectedRepositories().length, 2);
+  total = 1;
+  assert.ok(await app.reconcileInstallations());
+  assert.equal(app.store.repositoryIds(session.user.id).size, 0);
+  assert.equal(app.cachedRepositoryIds(session), null);
+  assert.equal(await app.reconcileInstallations(), false);
+  data.installations = [];
+  assert.ok(await app.reconcileInstallations());
+  assert.equal(app.store.installation('10').status, 'deleted');
+  assert.deepEqual(app.connectedRepositories(), []);
+});
+
+test('an in-flight inventory refresh cannot overwrite a signed removal', async t => {
+  const { app, data } = fixture(t);
+  await login(app);
+  data.onFetch = ({ url }) => {
+    if (url.pathname === '/app/installations') return response([installation]);
+    if (url.pathname === '/app/installations/10/access_tokens') return response({ token: 'inventory-only' });
+    if (url.pathname === '/installation/repositories') {
+      app.handleInstallationEvent('installation', { action: 'deleted', installation });
+      return response({ repositories: [repo] });
+    }
+  };
+  await assert.rejects(app.reconcileInstallations(), /changed/);
+  assert.deepEqual(app.connectedRepositories(), []);
+});
+
 test('GitHub mode is explicit and fails closed without usable configuration', () => {
   assert.deepEqual(githubAppConfigFromEnv({}), { mode: 'local' });
   assert.throws(() => githubAppConfigFromEnv({ NIX_CI_LIVE_ACCESS_MODE: 'anonymous' }), /local or github/);

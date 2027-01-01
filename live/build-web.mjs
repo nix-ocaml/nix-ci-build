@@ -11,8 +11,8 @@ await build({
   format: "iife",
   target: ["es2022"],
   jsx: "automatic",
-  sourcemap: true,
-  minify: false,
+  sourcemap: process.env.NODE_ENV !== "production",
+  minify: process.env.NODE_ENV === "production",
   define: { "process.env.NODE_ENV": '"production"' },
   loader: {
     ".woff": "file",

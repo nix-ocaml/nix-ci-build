@@ -601,6 +601,52 @@ test(
         path: "/tmp/nix-ci-live-mobile.png",
         fullPage: true,
       });
+      await page.route("**/api/session", (route) =>
+        route.fulfill({
+          json: {
+            mode: "github",
+            user: { id: "7", login: "alice" },
+            isAdmin: true,
+            connections: [],
+            installUrl: null,
+          },
+        }),
+      );
+      await page.route("**/api/admin/health", (route) =>
+        route.fulfill({
+          json: {
+            deliveries: {
+              lastSuccess: Date.now(),
+              failed: 3,
+              recovered: 2,
+              outstanding: 1,
+              exhausted: 1,
+            },
+            installations: { lastSuccess: Date.now() },
+            repositories: [
+              {
+                repository: "team/alpha",
+                discovered: 32,
+                lastFailure: Date.now(),
+              },
+            ],
+          },
+        }),
+      );
+      await page.goto(origin + "/connections");
+      const health = page.getByRole("region", { name: "GitHub sync health" });
+      await health.getByText("Run discovery", { exact: false }).click();
+      await health.getByText("team/alpha · 32 found").waitFor();
+      await health.getByText("Retrying", { exact: true }).waitFor();
+      assert.ok(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      );
+      await page.screenshot({
+        path: "/tmp/nix-ci-live-admin.png",
+        fullPage: true,
+      });
       assert.deepEqual(errors, []);
       assert.deepEqual(external, []);
     } finally {

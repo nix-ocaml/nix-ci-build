@@ -147,6 +147,38 @@ export class ConnectionStore {
       .run(String(repository.id), String(installationId), repository.full_name.toLowerCase(), repository.private ? 1 : 0, this.now());
   }
 
+  replaceInventory(snapshot) {
+    return this.transaction(() => {
+      const pending = new Set(this.db.prepare("SELECT id FROM connection_installations WHERE status <> 'deleted'").all().map(r => r.id));
+      const changed = [];
+      const members = this.db.prepare('SELECT id, full_name, private FROM connection_repositories WHERE installation_id=?');
+      for (const { installation, repositories } of snapshot) {
+        const id = String(installation.id);
+        pending.delete(id);
+        const previous = this.installation(id);
+        const before = new Map(members.all(id).map(row => [row.id, row]));
+        const after = new Set(repositories.map(repo => String(repo.id)));
+        const removed = [...before.keys()].filter(repo => !after.has(repo));
+        const updated = repositories.some(repo => {
+          const old = before.get(String(repo.id));
+          return !old || old.full_name !== repo.full_name.toLowerCase() || Boolean(old.private) !== Boolean(repo.private);
+        });
+        this.upsertInstallation(installation);
+        const status = installation.suspended_at ? 'suspended' : 'active';
+        if (previous?.status !== status || removed.length || updated) {
+          this.invalidateInstallation(id, { status, removedRepositoryIds: removed, transaction: false });
+          changed.push(id);
+        }
+        for (const repository of repositories) this.upsertRepository(id, repository);
+      }
+      for (const id of pending) {
+        this.invalidateInstallation(id, { status: 'deleted', transaction: false });
+        changed.push(id);
+      }
+      return changed;
+    });
+  }
+
   saveConnections(userId, connections) {
     return this.transaction(() => {
       this.db.prepare('DELETE FROM connection_user_repositories WHERE user_id = ?').run(String(userId));

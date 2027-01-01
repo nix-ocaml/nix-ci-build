@@ -7,11 +7,12 @@ import { AuthenticationError, AuthorizationError, authConfigFromEnv, createAuthe
 import { EventStore, normalizeRegistration, StoreError } from './store.mjs';
 import { projectRun, projectRuns } from './project.mjs';
 import { startGithubReconciler } from './github-reconcile.mjs';
+import { GithubSync, startGithubMaintenance } from './github-sync.mjs';
 import { createGitHubApp, githubAppConfigFromEnv } from './github-app.mjs';
 import { createService, HttpError, json } from './service.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const HOST = '127.0.0.1';
+const LOOPBACK = '127.0.0.1';
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff': 'font/woff', '.woff2': 'font/woff2', '.png': 'image/png', '.ico': 'image/x-icon' };
 
 function port(value, fallback) {
@@ -22,6 +23,7 @@ function port(value, fallback) {
 
 export function collectorConfigFromEnv(env = process.env) {
   return {
+    host: env.NIX_CI_LIVE_BIND || LOOPBACK,
     databasePath: env.NIX_CI_LIVE_DB || resolve(HERE, 'data/events.sqlite'),
     httpPort: port(env.NIX_CI_LIVE_HTTP_PORT, 8799),
     grpcPort: port(env.NIX_CI_LIVE_GRPC_PORT, 50051),
@@ -43,9 +45,13 @@ function rpcError(error) {
   return { code: grpc.status.INTERNAL, details: 'Collector could not persist the request' };
 }
 
-/** Listeners stay on loopback. Service mode can expose the authenticated HTTP
- * app through its configured TLS origin; gRPC needs HTTP/2 forwarding. */
+/** External listeners are only for the authenticated service behind a TLS proxy. */
 export async function startCollector(config = collectorConfigFromEnv()) {
+  const host = config.host || LOOPBACK;
+  if (host !== LOOPBACK && (host !== '0.0.0.0' || config.githubApp?.mode !== 'github'
+    || config.auth?.mode !== 'oidc' || new URL(config.githubApp.publicUrl).protocol !== 'https:')) {
+    throw new Error('External listeners require GitHub access mode, HTTPS and OIDC');
+  }
   const now = config.now || (() => Date.now());
   const store = new EventStore(config.databasePath || resolve(HERE, 'data/events.sqlite'), { now });
   let app;
@@ -70,6 +76,7 @@ export async function startCollector(config = collectorConfigFromEnv()) {
   let grpcAddress;
   let stopping;
   let stopReconciler = async () => {};
+  let stopMaintenance = async () => {};
   let timer;
   let refreshingAccess;
   let accessNotification = false;
@@ -136,7 +143,9 @@ export async function startCollector(config = collectorConfigFromEnv()) {
     return refreshingAccess;
   }
 
-  const service = createService({ app, config: config.githubApp, store, onChange, onAccessChange: () => { void refreshClients(true); } });
+  const sync = app ? new GithubSync(store.db, now) : null;
+  const onAccessChange = () => { void refreshClients(true); };
+  const service = createService({ app, config: config.githubApp, store, sync, onChange, onAccessChange });
   const http = createServer((request, response) => {
     const task = handleHttp(request, response);
     pendingHttp.add(task);
@@ -152,7 +161,7 @@ export async function startCollector(config = collectorConfigFromEnv()) {
       // A loopback bind alone does not prevent a hostile website from issuing
       // requests through DNS rebinding or cross-origin browser requests.
       const actualPort = http.address()?.port;
-      const hosts = new Set([`${HOST}:${actualPort}`, `localhost:${actualPort}`]);
+      const hosts = new Set(host === LOOPBACK ? [`${LOOPBACK}:${actualPort}`, `localhost:${actualPort}`] : []);
       const origins = new Set([...hosts].map(host => `http://${host}`));
       if (app) {
         const publicUrl = new URL(config.githubApp.publicUrl);
@@ -272,7 +281,7 @@ export async function startCollector(config = collectorConfigFromEnv()) {
       for (const client of clients) client.response.end();
       clients.clear();
       await Promise.all([
-        stopReading,
+        stopReading, stopMaintenance(),
         new Promise(resolveClose => { http.close(resolveClose); http.closeAllConnections(); }),
         new Promise(resolveClose => {
           const timeout = setTimeout(() => { rpc.forceShutdown(); resolveClose(); }, 5000);
@@ -290,18 +299,19 @@ export async function startCollector(config = collectorConfigFromEnv()) {
   try {
     await new Promise((resolveListen, reject) => {
       http.once('error', reject);
-      http.listen(port(config.httpPort, 8799), HOST, () => { http.off('error', reject); resolveListen(); });
+      http.listen(port(config.httpPort, 8799), host, () => { http.off('error', reject); resolveListen(); });
     });
-    httpAddress = `http://${HOST}:${http.address().port}`;
-    const boundPort = await new Promise((resolveBind, reject) => rpc.bindAsync(`${HOST}:${port(config.grpcPort, 50051)}`, grpc.ServerCredentials.createInsecure(), (error, port) => error ? reject(error) : resolveBind(port)));
-    grpcAddress = `${HOST}:${boundPort}`;
+    httpAddress = `http://${host}:${http.address().port}`;
+    const boundPort = await new Promise((resolveBind, reject) => rpc.bindAsync(`${host}:${port(config.grpcPort, 50051)}`, grpc.ServerCredentials.createInsecure(), (error, port) => error ? reject(error) : resolveBind(port)));
+    grpcAddress = `${host}:${boundPort}`;
     timer = setInterval(() => {
       void refreshClients().then(() => {
         for (const client of clients) send(client, 'invalidate', { revision: store.revision, runId: null, reason: 'liveness' });
       });
     }, config.livenessIntervalMs ?? 15_000);
     timer.unref();
-    stopReconciler = startGithubReconciler({ store, onChange, token: app ? undefined : config.githubToken,
+    if (app) stopMaintenance = startGithubMaintenance({ app, sync, onAccessChange, onWarning: config.onWarning });
+    stopReconciler = startGithubReconciler({ store, sync, now, onChange, token: app ? undefined : config.githubToken,
       ...(app ? { tokenProvider: identity => app.installationToken(identity), isRepositoryConnected: identity => app.isRepositoryConnected(identity), listRepositories: () => app.connectedRepositories() } : {}),
       intervalMs: config.githubIntervalMs, onWarning: config.onWarning, fetchImpl: config.githubFetch,
     });
