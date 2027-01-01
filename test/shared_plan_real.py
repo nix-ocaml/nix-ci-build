@@ -639,7 +639,9 @@ def main():
     parser.add_argument("--directory", type=Path)
     arguments = parser.parse_args()
     check(arguments.executable.is_file(), "nix-ci-build executable does not exist")
-    for program in ["nix", "nix-store", "nix-eval-jobs"]:
+    # The packaged executable puts nix-eval-jobs on its own PATH. The fixture
+    # invokes the Nix tools directly and exercises the evaluator during planning.
+    for program in ["nix", "nix-store"]:
         check(shutil.which(program), program + " is required; run inside nix develop")
     if arguments.directory:
         arguments.directory.mkdir(parents=True, exist_ok=False)
