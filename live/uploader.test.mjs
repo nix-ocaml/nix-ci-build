@@ -83,6 +83,28 @@ test('binary gRPC publishes are genuinely gzip compressed on the wire', async t 
   assert.equal(seen.invocationId, registration.invocationId);
 });
 
+test('a full backlog skips the coalescing timer and respects event and byte limits', async t => {
+  const spool = await DurableSpool.open(await temporary(t), registration);
+  for (let n = 0; n < 513; n++) await spool.append(event('root-' + n));
+  const small = await spool.readBatch({ maxBytes: 1 });
+  assert.deepEqual(small.events.map(e => e.sequence), [1]);
+  const sent = [];
+  const uploader = new ReliableUploader({ spool, batchWindowMs: 60_000, transport: {
+    register: async () => ({}),
+    publish: async ({ events }) => {
+      sent.push([events[0].sequence, events.at(-1).sequence]);
+      return { lastSequence: events.at(-1).sequence };
+    },
+    close() {},
+  } }).start();
+  t.after(() => uploader.stop({ timeoutMs: 0 }));
+  await until(() => spool.pendingCount === 1);
+  assert.deepEqual(sent, [[1, 512]]);
+  assert.equal((await uploader.stop()).pending, 0);
+  assert.deepEqual(sent, [[1, 512], [513, 513]]);
+  await spool.serial;
+});
+
 test('a burst is batched, and a committed batch with a lost acknowledgement replays exactly', async t => {
   const directory = await temporary(t);
   const spool = await DurableSpool.open(directory, registration);

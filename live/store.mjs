@@ -6,6 +6,13 @@ import * as sqlite from 'node:sqlite';
 const Database = sqlite.Database || sqlite.DatabaseSync;
 export const MAX_BATCH_BYTES = 4 * 1024 * 1024;
 
+// The run list needs lifecycle, scheduling and matrix changes, not every
+// package in a plan. Keep this predicate identical in the index and query.
+const summaryEvent = `json_extract(event, '$.kind') IN (
+  'invocation_start', 'invocation_finish', 'heartbeat', 'plan_summary',
+  'queued', 'dispatched', 'completed', 'blocked'
+) OR json_array_length(event, '$.matrixJobs') > 0`;
+
 export class StoreError extends Error {
   constructor(message, code = 'INVALID_ARGUMENT', details = {}) {
     super(message);
@@ -231,6 +238,7 @@ export class EventStore {
         UNIQUE(invocation_id, stream_id, sequence)
       ) STRICT;
       CREATE INDEX IF NOT EXISTS events_invocation ON events(invocation_id, id);
+      CREATE INDEX IF NOT EXISTS events_summary ON events(invocation_id, id) WHERE ${summaryEvent};
       CREATE TABLE IF NOT EXISTS github (
         run_key TEXT PRIMARY KEY, snapshot TEXT NOT NULL, updated_at INTEGER NOT NULL
       ) STRICT;
@@ -310,6 +318,7 @@ export class EventStore {
       const committedThrough = lastSequence;
       let inserted = 0;
       const receivedAt = this.now();
+      const insert = this.db.prepare('INSERT INTO events (invocation_id, stream_id, sequence, received_at, event) VALUES (?, ?, ?, ?, ?)');
       for (const event of events) {
         const json = encode(event);
         if (event.sequence <= lastSequence) {
@@ -318,7 +327,7 @@ export class EventStore {
           continue;
         }
         if (event.sequence !== lastSequence + 1) throw new StoreError(`Event sequence gap: expected ${lastSequence + 1}`, 'FAILED_PRECONDITION', { lastSequence: committedThrough, expectedSequence: lastSequence + 1 });
-        this.db.prepare('INSERT INTO events (invocation_id, stream_id, sequence, received_at, event) VALUES (?, ?, ?, ?, ?)').run(invocationId, streamId, event.sequence, receivedAt, json);
+        insert.run(invocationId, streamId, event.sequence, receivedAt, json);
         lastSequence = event.sequence;
         inserted += 1;
       }
@@ -332,8 +341,20 @@ export class EventStore {
       .map(row => ({ ...JSON.parse(row.registration), registeredAtMs: row.registered_at }));
   }
 
-  events(runId) {
-    return this.db.prepare('SELECT events.* FROM events JOIN invocations ON invocations.id = events.invocation_id WHERE invocations.run_key = ? ORDER BY events.id').all(this.resolveRunId(runId) || runId)
+  events(runId, { summary = false } = {}) {
+    const key = this.resolveRunId(runId) || runId;
+    // Include each reporter's latest event even if it was a package update.
+    // This preserves the last observation and liveness before a heartbeat.
+    const rows = summary ? this.db.prepare(`
+      SELECT * FROM events WHERE id IN (
+        SELECT e.id FROM invocations i JOIN events e ON e.invocation_id = i.id
+          WHERE i.run_key = ? AND (${summaryEvent})
+        UNION
+        SELECT (SELECT max(e.id) FROM events e WHERE e.invocation_id = i.id)
+          FROM invocations i WHERE i.run_key = ?
+      ) ORDER BY id`).all(key, key)
+      : this.db.prepare('SELECT events.* FROM events JOIN invocations ON invocations.id = events.invocation_id WHERE invocations.run_key = ? ORDER BY events.id').all(key);
+    return rows
       .map(row => ({ invocationId: row.invocation_id, streamId: row.stream_id, receivedAtMs: row.received_at, ...JSON.parse(row.event) }));
   }
 

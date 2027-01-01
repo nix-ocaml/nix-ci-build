@@ -23,6 +23,38 @@ function fixture() {
   return { store, register, append, advance: value => { clock = value; }, report: options => projectRun(store, id, { now: clock, ...options }) };
 }
 
+test('the list preserves run status and freshness without reading each package', () => {
+  const f = fixture();
+  try {
+    const id = f.register('plan', { kind: 'planner' });
+    const compare = now => {
+      const list = projectRuns(f.store, { now, staleAfterMs: 1000 });
+      assert.deepEqual(list.runs[0], f.report({ now, staleAfterMs: 1000 }).run);
+    };
+    f.append([
+      { kind: 'invocation_start' },
+      { kind: 'plan_summary', current: 50, total: 51, entityId: 'graph' },
+      { kind: 'matrix_plan', matrixJobs: [{ id: 'one', system: 'x86_64-linux' }] },
+      { kind: 'queued', entityId: 'one' },
+    ], 'plan');
+    compare(10_000);
+    f.register();
+    f.append([{ kind: 'invocation_start' }]);
+    f.advance(11_500);
+    f.append(Array.from({ length: 400 }, (_, i) => ({ kind: 'job', drvPath: `/nix/store/${i}.drv`, status: 'cached' })));
+    assert.equal(f.store.events(id, { summary: true }).length, 6);
+    assert.equal(f.store.events(id).length, 405);
+    compare(11_500);
+    compare(13_000);
+    f.append([{ kind: 'invocation_finish', status: 'success', terminal: true }], 'plan');
+    f.append([{ kind: 'heartbeat' }, { kind: 'invocation_finish', status: 'failed', terminal: true }]);
+    compare(14_000);
+    f.register('retry', { groupId: 'one', jobAttempt: 2 });
+    f.append([{ kind: 'invocation_start' }], 'retry');
+    compare(15_000);
+  } finally { f.store.close(); }
+});
+
 test('only an explicit wrapper terminal event can finish an invocation', () => {
   const f = fixture();
   try {
