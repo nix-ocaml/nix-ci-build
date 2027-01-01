@@ -31,6 +31,27 @@ function directory(t) {
   return path;
 }
 
+test('bookmarked GitHub runs redirect to a reloadable path without losing the selected job or view', async t => {
+  const path = directory(t);
+  const tokenFile = join(path, 'token');
+  writeFileSync(tokenFile, 'test-only-' + 'a'.repeat(48), { mode: 0o600 });
+  writeFileSync(join(path, 'index.html'), 'dashboard');
+  const collector = await startCollector({
+    databasePath: ':memory:', staticDirectory: path, httpPort: 0, grpcPort: 0,
+    auth: { mode: 'dev', repositories: [repository], tokenFile },
+  });
+  t.after(() => collector.close());
+  const old = '/runs/github%3Anix-ocaml%2Fnix-overlays%3A53184131855%3A1?repository=nix-ocaml%2Fnix-overlays&job=worker%3A2&view=activity';
+  const expected = '/nix-ocaml/nix-overlays/runs/53184131855/attempts/1?job=worker%3A2&view=activity';
+  const response = await fetch(collector.httpAddress + old, { redirect: 'manual' });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), expected);
+  const page = await fetch(collector.httpAddress + expected, { redirect: 'manual' });
+  assert.equal(page.status, 200);
+  assert.equal(await page.text(), 'dashboard');
+  assert.equal((await fetch(collector.httpAddress + '/owner/project/runs/invalid/attempts/1')).status, 404);
+});
+
 test('gRPC ACKs are durable across restart and REST/SSE expose committed projections', async t => {
   const path = directory(t);
   const token = 'test-only-' + 'a'.repeat(48);
@@ -47,7 +68,7 @@ test('gRPC ACKs are durable across restart and REST/SSE expose committed project
   assert.match(new TextDecoder().decode((await reader.read()).value), /event: ready/);
   const registered = await invoke(client, 'registerInvocation', registration, token);
   assert.equal(registered.runKey, 'github:nix-ocaml/nix-ci-build:22:1');
-  assert.equal(registered.reportUrl, `${collector.httpAddress}/runs/${encodeURIComponent(registered.runKey)}`);
+  assert.equal(registered.reportUrl, `${collector.httpAddress}/nix-ocaml/nix-ci-build/runs/22/attempts/1`);
   const invalidation = new TextDecoder().decode((await reader.read()).value);
   assert.match(invalidation, /event: invalidate/);
   assert.match(invalidation, /github:nix-ocaml\/nix-ci-build:22:1/);

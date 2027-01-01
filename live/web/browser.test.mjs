@@ -235,12 +235,14 @@ test(
         )
           external.push(request.url());
       });
-      await page.goto(`${origin}/runs/${encodeURIComponent(runId)}`);
+      const runPath = "/nix-ocaml/nix-overlays/runs/1234/attempts/1";
+      await page.goto(origin + runPath);
       await page
         .getByRole("heading", { name: /Build package sets.*1234/ })
         .waitFor();
       const timeline = page.getByRole("region", { name: "Workflow timeline" });
       await timeline.waitFor();
+      assert.equal(new URL(page.url()).pathname, runPath);
       const slider = (name) => timeline.getByRole("slider", { name });
       const left = slider("Time window start");
       const right = slider("Time window end");

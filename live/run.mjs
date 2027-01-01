@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { githubIdentity, oidcTokenSource, parseMatrix, readGitHubEvent, tokenClaims } from './github.mjs';
 import { ReportWatcher, sharedPlanId } from './normalize.mjs';
 import { DurableSpool, GrpcTransport, ReliableUploader } from './uploader.mjs';
+import { runPath } from './run-links.mjs';
 
 export function argumentValue(args, name) {
   const position = args.indexOf(name);
@@ -26,7 +27,7 @@ export function predictedReportUrl(reportBase, registration) {
   }
   const run = registration.run;
   const key = `github:${run.repository.toLowerCase()}:${run.runId}:${run.runAttempt}`;
-  return `${base.href.replace(/\/$/, '')}/runs/${encodeURIComponent(key)}`;
+  return base.href.replace(/\/$/, '') + runPath(key);
 }
 
 function matrixStrings(matrix) {

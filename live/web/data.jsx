@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { normalizePayload } from "./model.js";
+import { isRunRepository, runKeyFromPath, runPath } from "../run-links.mjs";
 
 export function readLocation() {
-  let runId = null;
-  const match = location.pathname.match(/^\/runs\/(.+?)\/?$/);
-  if (match)
-    try {
-      runId = decodeURIComponent(match[1]);
-    } catch {}
+  const runId = runKeyFromPath(location.pathname);
   const query = new URLSearchParams(location.search);
   return {
     page:
@@ -18,7 +14,7 @@ export function readLocation() {
     jobKey: query.get("job"),
     tab: query.get("view") || "pipeline",
     workspace: query.get("workspace") || "all",
-    repository: query.get("repository") || "all",
+    repository: query.get("repository") || history.state?.repository || "all",
   };
 }
 
@@ -37,16 +33,23 @@ export function useLocation() {
       if (next.tab && next.tab !== "pipeline") params.set("view", next.tab);
       if (next.workspace && next.workspace !== "all")
         params.set("workspace", next.workspace);
-      if (next.repository && next.repository !== "all")
+      const runId = next.page === "runs" && next.runId;
+      if (
+        next.repository &&
+        next.repository !== "all" &&
+        !isRunRepository(runId, next.repository)
+      )
         params.set("repository", next.repository);
       const path =
         next.page === "connections"
           ? "/connections"
-          : next.runId
-            ? `/runs/${encodeURIComponent(next.runId)}`
+          : runId
+            ? runPath(runId)
             : "/";
+      // A run already names its repository. Remember the sidebar filter on
+      // this history entry so Back and reload restore the user's selection.
       history[replace ? "replaceState" : "pushState"](
-        {},
+        { repository: next.repository },
         "",
         path + (params.size ? `?${params}` : ""),
       );

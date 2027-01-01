@@ -3,6 +3,7 @@ WORKDIR /app/live
 COPY live/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY live/web/ web/
+COPY live/run-links.mjs ./
 COPY live/build-web.mjs ./
 RUN NODE_ENV=production npm run build && npm prune --omit=dev --no-audit --no-fund
 

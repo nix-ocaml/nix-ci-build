@@ -5,6 +5,7 @@ import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startCollector } from './server.mjs';
+import { runPath } from './run-links.mjs';
 
 // Opt-in proof with actual Nix derivations and a shared binary cache. This
 // deliberately uses the integration fixture's host shell/sandbox=false.
@@ -91,7 +92,7 @@ try {
   assert.equal(observed.length, 4, 'planner plus three matrix workers');
   assert.ok(detail.activities.length >= 5, 'real Nix activities reached the read API');
   assert.ok(observed.every(job => job.status === 'success'), 'all commands succeeded');
-  const result = { directory, reportUrl: `${reportUrl}/runs/${encodeURIComponent(run.id)}`, runId: run.id,
+  const result = { directory, reportUrl: reportUrl + runPath(run.id), runId: run.id,
     builders: built, invocations: observed.length, activities: detail.activities.length,
     database: join(directory, 'events.sqlite') };
   await writeFile(join(directory, 'evidence.json'), `${JSON.stringify(result, null, 2)}\n`);
