@@ -69,6 +69,68 @@ test('disabled reconciliation makes no network calls', async () => {
   await stop();
 });
 
+async function pollBatches(t, active, history, ticks, rateLimited) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const store = new EventStore(':memory:');
+  const repository = { id: 10, full_name: identity.repository };
+  const workflow = id => ({ ...run, id, repository, status: id <= active ? 'in_progress' : 'completed' });
+  // The webhook arrived before the initial history import.
+  for (let id = 1; id <= active + history; id++) {
+    store.updateGithub(`github:${identity.repository}:${id}:2`, normalizeGithub(workflow(id), [], { truncated: true }));
+  }
+  const calls = [];
+  const stop = startGithubReconciler({
+    store, now: () => 1000, intervalMs: 1000, tokenProvider: () => 'installation-token', onWarning: () => {},
+    fetchImpl: async url => {
+      const id = Number(url.match(/\/runs\/(\d+)\//)[1]);
+      if (url.includes('/jobs')) return json({ jobs: [] });
+      calls.push(id);
+      if (id === rateLimited) return new Response(null, { status: 429, headers: { 'retry-after': '60' } });
+      return json(workflow(id));
+    },
+  });
+  try {
+    const batches = [];
+    for (let tick = 0; tick < ticks; tick++) {
+      if (tick) t.mock.timers.tick(1000);
+      await new Promise(resolve => setImmediate(resolve));
+      batches.push(calls.splice(0));
+    }
+    return batches;
+  } finally {
+    await stop();
+    store.close();
+  }
+}
+
+test('one running workflow gets fresh steps every tick during a 76-run import', async t => {
+  const batches = await pollBatches(t, 1, 76, 3);
+  for (const batch of batches) {
+    assert.equal(batch[0], 1);
+    assert.equal(batch.length, 5);
+  }
+  assert.equal(new Set(batches.flat().filter(id => id !== 1)).size, 12);
+});
+
+test('live runs rotate fairly and reclaim the history slot once backfill finishes', async t => {
+  const batches = await pollBatches(t, 7, 2, 3);
+  for (const batch of batches.slice(0, 2)) {
+    assert.equal(batch.length, 5);
+    assert.ok(batch[4] > 7);
+  }
+  assert.equal(new Set(batches.slice(0, 2).flat()).size, 9);
+  assert.equal(new Set(batches[2]).size, 5);
+  assert.ok(batches[2].every(id => id <= 7));
+});
+
+test('a rate-limited live run does not waste a slot during backoff', async t => {
+  const [first, second] = await pollBatches(t, 2, 10, 2, 1);
+  assert.ok(first.includes(1));
+  assert.ok(!second.includes(1));
+  assert.equal(second[0], 2);
+  assert.equal(second.length, 5);
+});
+
 test('disconnected repositories cannot acquire installation tokens or make API requests', async () => {
   let connected = false;
   let tokenRequests = 0;

@@ -219,9 +219,11 @@ export function startGithubReconciler({
   const controller = new AbortController();
   const failures = new Map();
   const discovery = new Map();
+  // Keep the order across scans. New runs join the tail, and each selected
+  // run moves to the back even when other runs finish between polls.
+  const rotation = new Set();
   let stopped = false;
   let timer;
-  let cursor = 0;
   let repositoryCursor = 0;
   let pending;
   let globallyPausedUntil = 0;
@@ -283,23 +285,39 @@ export function startGithubReconciler({
     }
   }
 
+  function nextBatch() {
+    const ready = new Map();
+    const at = now();
+    for (const run of store.listRuns()) {
+      if (!/^\d+$/.test(String(run.runId)) || failures.get(run.id)?.retryAt > at) continue;
+      const previous = store.github(run.id);
+      const completed = previous?.run?.status === 'completed';
+      if (completed && previous.reportState !== 'pending' && !previous.needsReconcile &&
+          !previous.jobsTruncated && previous.jobs.every(job => job.status === 'completed')) continue;
+      ready.set(run.id, { run, completed });
+      rotation.add(run.id);
+    }
+    const active = [], history = [];
+    for (const id of rotation) {
+      const item = ready.get(id);
+      if (!item) { rotation.delete(id); continue; }
+      (item.completed ? history : active).push(item.run);
+    }
+    // Refresh live steps first. Reserve one of five reads for completed
+    // attempts when both queues are busy. Either queue can use spare slots.
+    const batch = active.slice(0, history.length ? 4 : 5);
+    return batch.concat(history.slice(0, 5 - batch.length));
+  }
+
   async function tick() {
     if (globallyPausedUntil > now()) return;
     try { await discover(); } catch { if (!stopped) onWarning('GitHub repository discovery unavailable; retrying.'); }
     if (stopped) return;
-    const runs = store.listRuns().filter(run => {
-      if (!/^\d+$/.test(String(run.runId))) return false;
-      const previous = store.github(run.id);
-      if (previous?.reportState === 'pending') return true;
-      return !(previous?.run?.status === 'completed' && !previous.needsReconcile && !previous.jobsTruncated && previous.jobs.every(job => job.status === 'completed'));
-    });
-    if (!runs.length) return;
-    // Round-robin, at most five runs per tick. Requests are sequential across
-    // runs so a busy collector cannot burst through GitHub's API quota.
-    for (let count = 0; count < Math.min(5, runs.length) && !stopped; count++) {
-      const run = runs[(cursor + count) % runs.length];
+    for (const run of nextBatch()) {
+      if (stopped) break;
+      rotation.delete(run.id);
+      rotation.add(run.id);
       const failure = failures.get(run.id);
-      if (failure?.retryAt > now()) continue;
       try {
         const snapshot = await read(run, { signal: controller.signal });
         if (!snapshot) continue;
@@ -343,7 +361,6 @@ export function startGithubReconciler({
         if (globallyPausedUntil > now()) break;
       }
     }
-    cursor = (cursor + Math.min(5, runs.length)) % runs.length;
   }
 
   function schedule() {
