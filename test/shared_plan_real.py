@@ -17,6 +17,7 @@ Fixture builders explicitly use the host /bin/sh with sandboxing disabled.
 
 import argparse
 import collections
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -170,7 +171,7 @@ class RealFixture:
             self.ledger.read_text().splitlines() if self.ledger.exists() else []
         )
 
-    def execute(self, name, group, plan=None, expect_success=True, cache=None, environment=None, interrupt_when=None, expected_status=None):
+    def execute(self, name, group, plan=None, expect_success=True, cache=None, environment=None, interrupt_when=None, expected_status=None, fallback=None):
         report = self.directory / "reports" / name
         store = (
             self.store(name, worker=True)
@@ -187,6 +188,7 @@ class RealFixture:
                     "--execute-plan", str(plan or self.plan),
                     "--group", group["id"],
                     "--copy-from", cache or self.cache_url,
+                    *(["--copy-from", fallback] if fallback else []),
                     "--copy-to", self.cache_url,
                     "--report-dir", str(report),
                     "--jobs", "1",
@@ -244,6 +246,46 @@ class RealFixture:
     def narinfo(self, path):
         return self.cache / (Path(path).name.split("-", 1)[0] + ".narinfo")
 
+    def check_handoff(self, shared, package, published):
+        # A cache can advertise a path after its archive has expired.
+        # Keep the write cache healthy and corrupt only the read mirror.
+        mirror = self.directory / "read-mirror"
+        shutil.copytree(self.cache, mirror)
+        output = package["requiredPaths"][0]
+        record = self.narinfo(output)
+        archive = next(line[5:] for line in record.read_text().splitlines()
+                       if line.startswith("URL: "))
+        (mirror / archive).unlink()
+        baseline = self.builds()
+        error, _ = self.execute("dangling-archive", shared, cache=mirror.as_uri(),
+                                expect_success=False)
+        check("Published prerequisites" in error["error"] and "advertised" in error["error"],
+              "a healthy write cache cannot hide a missing archive on the read endpoint")
+        check(self.builds() == baseline, "verification must never trigger a build")
+
+        # Restore the advertised data after the first unsuccessful verification.
+        # Use the worker log as a synchronization point instead of a fixed delay.
+        name = "delayed-publication"
+        log = self.directory / "reports" / name / "logs" / "handoff-0-1.log"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.execute, name, shared, cache=mirror.as_uri())
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and not pending.done():
+                if log.exists() and "does not exist" in log.read_text():
+                    break
+                time.sleep(0.05)
+            shutil.copyfile(self.cache / archive, mirror / archive)
+            execution, _ = pending.result()
+        check((log.parent / "handoff-0-2.log").exists(), "read visibility must be retried")
+        check(set(execution["published"]) == set(published), "all handoffs must survive retry")
+        check(self.builds() == baseline, "a delayed archive must not cause a rebuild")
+
+        # A consumer can recover from broken metadata using another read cache.
+        (mirror / archive).unlink()
+        execution, _ = self.execute("package-0", package, cache=mirror.as_uri(),
+                                    fallback=self.cache_url)
+        check(output in execution["imported"], "consumer must import from a healthy mirror")
+
     def no_substitute_scenario(self, fixture, system):
         baseline = self.builds()
         name = "non-substitutable-consumer"
@@ -294,6 +336,8 @@ class RealFixture:
         check(len(execution["published"]) == 1, "policy root must be published for the remote-hit test")
 
         with self.store("no-substitute-remote-hit", worker=True) as environment:
+            # Reproduce the Actions installer default even on developer machines.
+            environment["NIX_CONFIG"] += "always-allow-substitutes = true\n"
             _, results = self.execute(
                 "no-substitute-remote-hit", group, plan=plan, environment=environment,
             )
@@ -419,9 +463,9 @@ class RealFixture:
         execution, _ = self.execute("shared", shared)
         check(self.builds() == {"opaque-shared-tool": 1}, "shared compiler must build exactly once")
         check(len(execution["published"]) == 2, "both shared compiler outputs must be published")
-        for index, package in enumerate(packages):
-            execution, _ = self.execute("package-%d" % index, package)
-            check(execution["imported"], "package must import its compiler output")
+        self.check_handoff(shared, packages[0], execution["published"])
+        execution, _ = self.execute("package-1", packages[1])
+        check(execution["imported"], "package must import its compiler output")
         expected = collections.Counter(
             {
                 "opaque-shared-tool": 1,
@@ -584,6 +628,7 @@ class RealFixture:
                 "obsoletePrerequisiteChecks": 2,
                 "selectedOutputChecks": 1,
                 "dispatchRaceChecks": 1,
+                "cacheHandoffChecks": 3,
                 "cancellationChecks": 1,
                 "isolatedStores": len(list((self.directory / "workers").iterdir())),
             },
@@ -596,7 +641,9 @@ def main():
     parser.add_argument("--directory", type=Path)
     arguments = parser.parse_args()
     check(arguments.executable.is_file(), "nix-ci-build executable does not exist")
-    for program in ["nix", "nix-store", "nix-eval-jobs"]:
+    # The packaged executable puts nix-eval-jobs on its own PATH. The fixture
+    # invokes the Nix tools directly and exercises the evaluator during planning.
+    for program in ["nix", "nix-store"]:
         check(shutil.which(program), program + " is required; run inside nix develop")
     if arguments.directory:
         arguments.directory.mkdir(parents=True, exist_ok=False)

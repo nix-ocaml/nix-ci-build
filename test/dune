@@ -75,3 +75,7 @@
  (libraries test_support unix yojson)
  (action
   (run %{test} %{exe:../bin/main.exe} %{exe:fake_tools.exe})))
+(rule
+ (alias runtest)
+ (deps github_workflow.py ../ci/github.py)
+ (action (run %{bin:python3} -B %{dep:github_workflow.py})))

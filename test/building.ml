@@ -19,6 +19,27 @@ let first_build f =
     (traces f "build_started")
 
 let tests test =
+  test "built_instead_of_downloaded_is_reported" (fun f ->
+    let lib = node f "lib" in
+    let app = root f "app" ~deps:[ lib ] in
+    f.cached <- [ out lib ];
+    set
+      f
+      "request_wait"
+      (`Assoc [ "barrier", str "evict"; "reason", str "waiting" ]);
+    let during () =
+      wait_trace f "barrier_waiting" (is "name" "evict");
+      change_state f (fun s -> replace s "remote" (`Assoc [ remote, `List [] ]));
+      release f "evict"
+    in
+    let snapshot = run ~during f [ "--cache-refresh"; "0" ] in
+    expect_built_once f [ lib; app ];
+    expect
+      snapshot
+      "warnings"
+      (strings [ "Nix built a planned download: " ^ lib.drv ]);
+    expect (one (reports f "unexpected-build")) "drvPath" (str lib.drv));
+
   test "shared_dependency_is_built_once_and_reported_separately" (fun f ->
     let compiler = node f "shared-compiler" ~extra:[ "delay", `Float 0.08 ] in
     let a = root f "a" ~deps:[ compiler ] in

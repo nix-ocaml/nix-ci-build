@@ -498,7 +498,13 @@ let refresh_group process_mgr ~log_dir ~stores graph (group : Shared_plan.group)
     in
     if edges <> []
     then (
-      query (List.concat_map edges ~f:(fun (edge, _) -> selected graph edge));
+      (* External paths always go through the mandatory import below. Avoid
+         probing them here before its retry and fallback policy applies. *)
+      query
+        (List.concat_map edges ~f:(fun ((edge : Plan.edge), _) ->
+           if List.mem edge.drv_path ~set:group.members
+           then selected graph edge
+           else []));
       let next =
         List.concat_map edges ~f:(fun ((edge : Plan.edge), root) ->
           let node = Option.get (Plan.find graph edge.drv_path) in
@@ -545,48 +551,110 @@ let refresh_group process_mgr ~log_dir ~stores graph (group : Shared_plan.group)
   ; active_roots = List.sort_uniq !active_roots ~cmp:Stdlib.compare
   }
 
-let import_outputs
+module Paths = Set.Make (String)
+
+(* A successful write can precede visibility on a cache's read endpoint. Retry
+   only unfinished paths. Never turn an unavailable input into permission to
+   build it. Each attempt has a separate log for diagnosing cache failures. *)
+let read_outputs
       process_mgr
-      ?(on_import = fun _ -> ())
+      ~clock
       ~logs
       ~prefix
       ~description
+      ~action
       stores
       paths
   =
-  let local, warning = Backend.valid_paths process_mgr ~log_dir:logs paths in
-  Option.iter fail warning;
-  let pending =
-    ref (List.filter paths ~f:(fun path -> not (List.mem path ~set:local)))
+  let local paths =
+    let valid, warning = Backend.valid_paths process_mgr ~log_dir:logs paths in
+    Option.iter fail warning;
+    valid
   in
-  let imported = ref [] in
-  List.iteri stores ~f:(fun index source ->
-    if !pending <> []
-    then
-      let available = probe process_mgr ~log_dir:logs [ source ] !pending in
-      let found = List.filter !pending ~f:(Hashtbl.mem available) in
-      if found <> []
+  let paths = Paths.of_list paths in
+  let pending =
+    ref
+      (match action with
+      | `Verify -> paths
+      | `Import _ ->
+        Paths.diff paths (Paths.of_list (local (Paths.elements paths))))
+  in
+  let last_error = ref None in
+  let rec attempt number delays =
+    List.iteri stores ~f:(fun index source ->
+      if not (Paths.is_empty !pending)
       then (
-        let result =
-          Backend.copy_from
+        let infos, warning =
+          Backend.path_info
             process_mgr
-            ~log_path:
-              (Filename.concat logs (Printf.sprintf "%s-%d.log" prefix index))
-            ~source
-            found
+            ~log_dir:logs
+            ~store:source
+            ~fresh:true
+            (Paths.elements !pending)
         in
-        require_success ("Cannot import " ^ description) result;
-        imported := found @ !imported;
-        on_import found;
-        pending :=
-          List.filter !pending ~f:(fun path -> not (List.mem path ~set:found))));
-  if !pending <> []
-  then
-    fail
-      (description
-      ^ " have not been published: "
-      ^ String.concat ~sep:", " !pending);
-  unique !imported
+        Option.iter (fun message -> last_error := Some message) warning;
+        let found =
+          List.filter_map infos ~f:(fun (path, _) ->
+            if Paths.mem path !pending then Some path else None)
+        in
+        if found <> []
+        then (
+          let log_path =
+            Filename.concat
+              logs
+              (Printf.sprintf "%s-%d-%d.log" prefix index number)
+          in
+          let read =
+            match action with
+            | `Verify -> Backend.verify_from
+            | `Import _ -> Backend.copy_from
+          in
+          let result = read process_mgr ~log_path ~source found in
+          let finished =
+            if Backend.successful result
+            then found
+            else (
+              last_error :=
+                Some
+                  (Printf.sprintf
+                     "Cache %s advertised outputs but their archives could not \
+                      be read (%s): %s"
+                     source
+                     (Filename.basename log_path)
+                     (Backend.error result));
+              (* A failed batch copy can leave a valid subset in the store. *)
+              match action with
+              | `Verify -> []
+              | `Import _ -> local found)
+          in
+          pending := Paths.diff !pending (Paths.of_list finished);
+          match action with
+          | `Import record when finished <> [] -> record finished
+          | _ -> ())));
+    if not (Paths.is_empty !pending)
+    then
+      match delays with
+      | delay :: rest ->
+        Printf.eprintf
+          "%s: waiting %.0fs for %d cache outputs (attempt %d)\n%!"
+          description
+          delay
+          (Paths.cardinal !pending)
+          number;
+        Eio.Time.Mono.sleep clock delay;
+        attempt (number + 1) rest
+      | [] ->
+        fail
+          (Printf.sprintf
+             "%s unavailable after %d attempts: %s. %s"
+             description
+             number
+             (String.concat ~sep:", " (Paths.elements !pending))
+             (Option.value
+                !last_error
+                ~default:"No read cache advertised these paths."))
+  in
+  attempt 1 [ 1.; 2.; 4. ]
 
 let check_owned graph (group : Shared_plan.group) roots local =
   let remaining =
@@ -621,6 +689,7 @@ let execute
       env
   =
   let process_mgr = Eio.Stdenv.process_mgr env in
+  let clock = Eio.Stdenv.mono_clock env in
   Json.mkdir config.report_dir;
   let logs = Filename.concat config.report_dir "logs" in
   Json.mkdir logs;
@@ -757,17 +826,19 @@ let execute
         (List.length refreshed.required_prerequisites)
         (List.length group.required_paths);
       Shared_trace.phase trace "import_prerequisites" (fun () ->
-        imported :=
-          import_outputs
-            process_mgr
-            ~logs
-            ~prefix:"prerequisites"
-            ~description:"Prerequisites"
-            ~on_import:(fun paths ->
-              imported := unique (paths @ !imported);
-              write "running" [])
-            stores
-            refreshed.cache_cuts;
+        read_outputs
+          process_mgr
+          ~clock
+          ~logs
+          ~prefix:"prerequisites"
+          ~description:"Prerequisites"
+          ~action:
+            (`Import
+                (fun paths ->
+                  imported := unique (paths @ !imported);
+                  write "running" []))
+          stores
+          refreshed.cache_cuts;
         List.iteri refreshed.cache_cuts ~f:(fun index path ->
           Backend.pin
             process_mgr
@@ -850,11 +921,12 @@ let execute
               let node = Option.get (Plan.find graph drv) in
               List.filter_map node.outputs ~f:snd)
           in
+          let handoff =
+            List.filter boundary ~f:(fun path -> List.mem path ~set:owned_paths)
+            |> unique
+          in
           let publish =
-            unique
-              (List.concat_map group.roots ~f:(selected graph)
-              @ List.filter boundary ~f:(fun path ->
-                List.mem path ~set:owned_paths))
+            unique (List.concat_map group.roots ~f:(selected graph) @ handoff)
           in
           let present =
             probe process_mgr ~log_dir:logs [ destination ] publish
@@ -862,14 +934,15 @@ let execute
           let missing =
             List.filter publish ~f:(fun path -> not (Hashtbl.mem present path))
           in
-          ignore
-            (import_outputs
-               process_mgr
-               ~logs
-               ~prefix:"publish-import"
-               ~description:"Completed outputs"
-               stores
-               missing);
+          read_outputs
+            process_mgr
+            ~clock
+            ~logs
+            ~prefix:"publish-import"
+            ~description:"Completed outputs"
+            ~action:(`Import (fun _ -> ()))
+            stores
+            missing;
           List.iteri missing ~f:(fun index path ->
             Backend.pin
               process_mgr
@@ -891,6 +964,15 @@ let execute
             List.exists publish ~f:(fun path ->
               not (Hashtbl.mem available path))
           then fail "Published outputs are not visible in the destination cache";
+          read_outputs
+            process_mgr
+            ~clock
+            ~logs
+            ~prefix:"handoff"
+            ~description:"Published prerequisites"
+            ~action:`Verify
+            stores
+            handoff;
           published := publish;
           Printf.printf
             "Published and verified %d outputs for %s\n%!"
@@ -898,7 +980,10 @@ let execute
             group.id;
           ( ()
           , "success"
-          , [ "published", strings publish; "copied", strings missing ] ));
+          , [ "published", strings publish
+            ; "copied", strings missing
+            ; "verifiedPrerequisites", strings handoff
+            ] ));
         0))
   in
   Fun.protect

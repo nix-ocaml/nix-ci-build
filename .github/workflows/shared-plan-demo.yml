@@ -91,6 +91,10 @@ jobs:
           overwrite: true
           compression-level: 0
           retention-days: 7
+      - name: Test isolated workers with delayed and missing cache archives
+        run: |
+          python3 -B test/shared_plan_real.py ./result/bin/nix-ci-build \
+            --directory "$RUNNER_TEMP/cache-handoff-smoke"
       - name: Exercise provider-neutral local execution
         run: |
           python3 -B test/shared_runner_real.py ./result/bin/nix-ci-build \
@@ -105,6 +109,9 @@ jobs:
         with:
           name: shared-plan-local-smoke-${{ github.run_attempt }}
           path: |
+            ${{ runner.temp }}/cache-handoff-smoke/verification.json
+            ${{ runner.temp }}/cache-handoff-smoke/commands/
+            ${{ runner.temp }}/cache-handoff-smoke/reports/
             ${{ runner.temp }}/local-execution-smoke/*.json
             ${{ runner.temp }}/local-execution-smoke/builders.log
             ${{ runner.temp }}/local-execution-smoke/commands/
