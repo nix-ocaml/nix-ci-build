@@ -336,6 +336,8 @@ class RealFixture:
         check(len(execution["published"]) == 1, "policy root must be published for the remote-hit test")
 
         with self.store("no-substitute-remote-hit", worker=True) as environment:
+            # Reproduce the Actions installer default even on developer machines.
+            environment["NIX_CONFIG"] += "always-allow-substitutes = true\n"
             _, results = self.execute(
                 "no-substitute-remote-hit", group, plan=plan, environment=environment,
             )

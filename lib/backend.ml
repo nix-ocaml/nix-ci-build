@@ -468,6 +468,7 @@ let edge_installable (edge : Plan.edge) =
 let build_edges
       process_mgr
       ?substituters
+      ?(respect_derivation_policy = false)
       ?cancel_grace
       ~log_path
       ~on_stderr
@@ -494,6 +495,9 @@ let build_edges
         ; "-L"
         ]
        @ cache_options
+       @ (if respect_derivation_policy
+          then [ "--option"; "always-allow-substitutes"; "false" ]
+          else [])
        @ List.map edges ~f:edge_installable))
 
 let build process_mgr ~log_path ~on_stderr drvs =

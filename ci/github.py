@@ -150,6 +150,9 @@ def nix_config(config):
         "extra-experimental-features = nix-command flakes",
         "extra-substituters = " + " ".join(dict.fromkeys([BUILDER_CACHE, *config["cache"]["read"]])),
         "extra-trusted-public-keys = " + " ".join(dict.fromkeys([BUILDER_KEY, *config["cache"]["publicKeys"]])),
+        # The installer defaults to forcing substitutions even for derivations
+        # that the shared plan must build on a fresh worker.
+        "always-allow-substitutes = false",
         "require-sigs = true", "",
     ])
 

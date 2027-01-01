@@ -101,6 +101,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn(workflow.BUILDER_CACHE, rendered)
         self.assertIn(workflow.BUILDER_KEY, rendered)
         self.assertIn("require-sigs = true", rendered)
+        self.assertIn("always-allow-substitutes = false", rendered)
         self.assertNotIn(SECRET, rendered)
         self.assertEqual(configuration()["timeoutMinutes"], 360)
 

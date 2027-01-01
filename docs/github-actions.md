@@ -97,7 +97,9 @@ work. Unknown build systems require an explicit runner mapping.
 360). Planning and additional builder bootstraps have a 30-minute timeout;
 reporting has a 10-minute timeout. `nixConfig` accepts additional public Nix
 configuration, such as required system features. It is applied consistently
-on the planner and workers.
+on the planner and workers. The workflow enables signature checks and sets
+`always-allow-substitutes = false` so workers honor the substitution policy
+of each derivation.
 
 For a bounded rollout, optional `limits` can restrict planned work:
 

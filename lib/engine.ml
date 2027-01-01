@@ -1256,6 +1256,7 @@ let run_build t process_mgr clock stores ~cancel_grace batch =
            Backend.build_edges
              process_mgr
              ~substituters:stores
+             ~respect_derivation_policy:(Option.is_some t.allowed_builds)
              ~cancel_grace
              ~log_path:(full_log t log)
              ~on_stderr
