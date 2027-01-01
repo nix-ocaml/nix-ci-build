@@ -20,14 +20,15 @@ permissions:
 
 jobs:
   packages:
-    uses: nix-ocaml/nix-ci-build-action/.github/workflows/build.yml@dff85578d638284a6b5231597e3789c56d2ada89
+    uses: nix-ocaml/nix-ci-build-action/.github/workflows/build.yml@main
     with:
       sets: |
         .#packages.x86_64-linux
         .#checks.x86_64-linux
 ```
 
-That preview pin includes [the reporting integration](https://github.com/nix-ocaml/nix-ci-build-action/pull/2).
+For reproducible builds, pin the workflow to a commit that includes
+[the reporting integration](https://github.com/nix-ocaml/nix-ci-build-action/pull/2).
 For progress **inside** a job, set the repository variable
 `NIX_CI_LIVE_ENDPOINT` to the trusted collector's HTTPS gRPC origin. Give
 the caller `id-token: write` alongside `contents: read`. Optionally set
@@ -213,6 +214,11 @@ to the repository being reconciled. A disconnected repository's historical data
 stays in SQLite but is not visible through its former connection.
 
 ## Recovery after an interruption
+
+Each reconciliation pass refreshes up to five workflow attempts. Queued and
+running workflows go first. When completed attempts still need job or report
+data, at least one slot goes to that backlog. Both queues rotate between
+passes and skip attempts waiting for a retry.
 
 At startup and every minute, the collector scans the App's
 [delivery history](https://docs.github.com/en/rest/apps/webhooks) for failures

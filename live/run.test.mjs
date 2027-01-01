@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -34,6 +34,14 @@ async function alive(pid) {
   }
   return true;
 }
+
+test('a symlinked CLI still launches the builder and preserves its exit code', async t => {
+  const cwd = await directory(t);
+  const cli = join(cwd, 'reporter.mjs');
+  await symlink(join(root, 'live', 'run.mjs'), cli);
+  const result = spawnSync(process.execPath, [cli, '--', process.execPath, '-e', 'process.exit(17)'], { cwd, env });
+  assert.equal(result.status, 17, result.stderr.toString());
+});
 
 test('collector outage does not change the builder exit code and retains a truthful terminal event', async t => {
   const path = await directory(t);

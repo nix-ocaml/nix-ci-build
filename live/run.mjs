@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { constants } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { githubIdentity, oidcTokenSource, parseMatrix, readGitHubEvent, tokenClaims } from './github.mjs';
 import { ReportWatcher, sharedPlanId } from './normalize.mjs';
@@ -275,6 +275,8 @@ export async function runCli(argv = process.argv.slice(2)) {
   process.exitCode = result.exitCode;
 }
 
-if (basename(new URL(import.meta.url).pathname) === 'run.mjs' && process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+// Node resolves symlinks in import.meta.url but leaves argv[1] as invoked.
+// Keep direct invocation working on runners that predate import.meta.main.
+if (import.meta.main ?? (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href)) {
   runCli().catch(() => { console.error('The live build wrapper could not start. Check its options and executable.'); process.exitCode = 2; });
 }
