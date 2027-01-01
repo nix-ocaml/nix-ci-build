@@ -115,6 +115,36 @@ test('SIGTERM preserves cancellation and removes descendants even if the direct 
   assert.equal(finish.status, 'cancelled');
 });
 
+test('Actions cancellation leaves time for the six-second upload drain and final report', { skip: process.platform === 'win32', timeout: 15000 }, async t => {
+  const path = await directory(t);
+  const script = join(path, 'builder.cjs');
+  const ready = join(path, 'pid');
+  const finished = join(path, 'drained');
+  await writeFile(script, `
+    const fs = require('node:fs');
+    process.on('SIGINT', () => setTimeout(() => {
+      fs.writeFileSync(${JSON.stringify(finished)}, 'uploads drained and report saved');
+      process.exit(0);
+    }, 6100));
+    fs.writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+    setInterval(() => {}, 1000);
+  `);
+  const wrapper = spawn(process.execPath, [join(root, 'live/run.mjs'), '--report-dir', join(path, 'report'),
+    '--', process.execPath, script], { cwd: path, env: { ...env, GITHUB_ACTIONS: 'true' }, stdio: 'ignore' });
+  const exited = new Promise(resolve => wrapper.once('exit', (code, signal) => resolve({ code, signal })));
+  let builder;
+  t.after(() => {
+    wrapper.kill('SIGKILL');
+    if (builder) { try { process.kill(-builder, 'SIGKILL'); } catch {} }
+  });
+  await until(async () => { try { builder = Number(await readFile(ready, 'utf8')); return true; } catch { return false; } });
+  wrapper.kill('SIGINT');
+  const outcome = await Promise.race([exited, delay(11000).then(() => { throw new Error('Cancellation did not finish'); })]);
+  assert.equal(outcome.code, 130);
+  assert.equal(outcome.signal, null);
+  assert.equal(await readFile(finished, 'utf8'), 'uploads drained and report saved');
+});
+
 test('an abruptly lost wrapper leaves an unfinished invocation, never a manufactured success', { skip: process.platform === 'win32' }, async t => {
   const path = await directory(t);
   const script = join(path, 'builder.cjs');

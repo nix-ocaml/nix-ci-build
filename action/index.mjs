@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { parseMatrix } from '../live/github.mjs';
 import { argumentValue, runWrapped } from '../live/run.mjs';
 
-const pinnedBuilder = 'github:nix-ocaml/nix-ci-build/639073f40b0f35d68db7d386a25f40bd06ef52b6';
+const pinnedBuilder = 'github:nix-ocaml/nix-ci-build/cb5d40a3c2ed0c90b38b1e8f5db361924b48bcbf';
 
 function input(name) {
   return process.env[`INPUT_${name.toUpperCase().replaceAll(' ', '_')}`]?.trim() || '';
@@ -12,7 +12,9 @@ function input(name) {
 function installBuilder(reference) {
   return new Promise((resolveResult, reject) => {
     let output = '';
-    const child = spawn('nix', ['build', '--accept-flake-config', '--no-link', '--print-out-paths', reference], { stdio: ['ignore', 'pipe', 'inherit'] });
+    // The builder can also expose a man output; only out contains its binary.
+    const executableOutput = `${reference.replace(/\^[^^]*$/, '')}^out`;
+    const child = spawn('nix', ['build', '--accept-flake-config', '--no-link', '--print-out-paths', executableOutput], { stdio: ['ignore', 'pipe', 'inherit'] });
     const forward = signal => { child.kill(signal); };
     const sigint = () => forward('SIGINT'), sigterm = () => forward('SIGTERM');
     process.on('SIGINT', sigint); process.on('SIGTERM', sigterm);

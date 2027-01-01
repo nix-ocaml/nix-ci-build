@@ -25567,7 +25567,7 @@ async function runWrapped({
   invocationId = randomUUID3(),
   finalFlushMs = 5e3,
   heartbeatMs = 5e3,
-  cancelGraceMs = 6e3,
+  cancelGraceMs = 7e3,
   logger = console.log,
   warning = console.warn,
   stdio = "inherit",
@@ -25830,14 +25830,15 @@ if (basename2(new URL(import.meta.url).pathname) === "run.mjs" && process.argv[1
 }
 
 // action/index.mjs
-var pinnedBuilder = "github:nix-ocaml/nix-ci-build/639073f40b0f35d68db7d386a25f40bd06ef52b6";
+var pinnedBuilder = "github:nix-ocaml/nix-ci-build/cb5d40a3c2ed0c90b38b1e8f5db361924b48bcbf";
 function input(name) {
   return process.env[`INPUT_${name.toUpperCase().replaceAll(" ", "_")}`]?.trim() || "";
 }
 function installBuilder(reference) {
   return new Promise((resolveResult, reject) => {
     let output = "";
-    const child = spawn2("nix", ["build", "--accept-flake-config", "--no-link", "--print-out-paths", reference], { stdio: ["ignore", "pipe", "inherit"] });
+    const executableOutput = `${reference.replace(/\^[^^]*$/, "")}^out`;
+    const child = spawn2("nix", ["build", "--accept-flake-config", "--no-link", "--print-out-paths", executableOutput], { stdio: ["ignore", "pipe", "inherit"] });
     const forward = (signal) => {
       child.kill(signal);
     };

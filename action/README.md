@@ -24,7 +24,7 @@ steps:
 
 `endpoint` is the TLS gRPC origin; `report-url` is the local visualizer's browser address. Leave `endpoint` empty to use the same action without live reporting. `matrix` is optional: GitHub's verified check-run ID distinguishes parallel jobs automatically, while matrix coordinates make them easier to understand. Do not put secrets in metadata inputs.
 
-Set `executable` to a builder already available in the job, such as an imported Nix store path. Otherwise the action obtains the immutable revision in `builder-flake` through Nix. The action bundles its Node dependencies and protobuf schema; it does not install JavaScript dependencies or rely on files in the package-set checkout.
+Set `executable` to a builder already available in the job, such as an imported Nix store path. Otherwise the action obtains the immutable revision in `builder-flake` through Nix and selects its `out` output. The action bundles its Node dependencies and protobuf schema; it does not install JavaScript dependencies or rely on files in the package-set checkout.
 
 All existing modes work through the `args` JSON array. For example:
 

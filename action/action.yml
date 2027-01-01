@@ -12,8 +12,8 @@ inputs:
     description: Existing nix-ci-build executable. Otherwise use the pinned builder flake.
     required: false
   builder-flake:
-    description: Immutable builder flake reference, used when executable is not supplied.
-    default: github:nix-ocaml/nix-ci-build/639073f40b0f35d68db7d386a25f40bd06ef52b6
+    description: Immutable builder flake reference; its out output is used when executable is not supplied.
+    default: github:nix-ocaml/nix-ci-build/cb5d40a3c2ed0c90b38b1e8f5db361924b48bcbf
   flake:
     description: Package set to build, equivalent to --flake.
     required: false

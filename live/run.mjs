@@ -86,7 +86,7 @@ export function signalExitCode(signal) {
 export async function runWrapped({ command, args = [], cwd = process.cwd(), env = process.env, endpoint = '', reportUrl = '',
   reportDir = 'report', spoolDir, matrix = {}, name, system, token, audience = 'nix-ci-build',
   runId, jobId, repository, invocationId = randomUUID(), finalFlushMs = 5000, heartbeatMs = 5000,
-  cancelGraceMs = 6000, logger = console.log, warning = console.warn, stdio = 'inherit',
+  cancelGraceMs = 7000, logger = console.log, warning = console.warn, stdio = 'inherit',
   transportFactory = options => new GrpcTransport(options), onSpawn = () => {} } = {}) {
   if (!command) throw new Error('A builder executable is required');
   if (!Number.isFinite(finalFlushMs) || finalFlushMs < 0 || finalFlushMs > 60_000) throw new Error('Invalid final flush timeout');
@@ -178,8 +178,8 @@ export async function runWrapped({ command, args = [], cwd = process.cwd(), env 
     try { child.kill(signal); } catch (error) { if (error.code !== 'ESRCH') warn('Could not signal the builder; process cleanup will be retried.'); }
     if (!escalation) {
       escalation = setTimeout(() => {
-        // The builder normally stops Nix itself. Escalate the isolated process
-        // group if that graceful cleanup does not finish within its deadline.
+        // The builder can drain uploads for six seconds after Actions SIGINT.
+        // Leave time for its final report before escalating the process group.
         try { process.kill(process.platform === 'win32' ? child.pid : -child.pid, 'SIGKILL'); }
         catch (error) { if (error.code !== 'ESRCH') warn('Builder process group cleanup failed.'); }
       }, cancelGraceMs);
