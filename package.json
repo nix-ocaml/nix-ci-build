@@ -8,7 +8,7 @@
     "./reporting.proto": "./proto/nix_ci_build/v1/reporting.proto"
   },
   "files": [
-    "live/run.mjs", "live/run.d.mts", "live/github.mjs", "live/normalize.mjs",
+    "live/run.mjs", "live/run.d.mts", "live/run-links.mjs", "live/github.mjs", "live/normalize.mjs",
     "live/uploader.mjs", "live/protocol.mjs", "proto/nix_ci_build/v1/reporting.proto"
   ],
   "dependencies": {

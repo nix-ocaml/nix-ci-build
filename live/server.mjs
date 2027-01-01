@@ -6,6 +6,7 @@ import { grpc, ReportingService } from './protocol.mjs';
 import { AuthenticationError, AuthorizationError, authConfigFromEnv, createAuthenticator } from './auth.mjs';
 import { EventStore, normalizeRegistration, StoreError } from './store.mjs';
 import { projectRun, projectRuns } from './project.mjs';
+import { isRunRepository, runKeyFromPath, runPath } from './run-links.mjs';
 import { startGithubReconciler } from './github-reconcile.mjs';
 import { GithubSync, startGithubMaintenance } from './github-sync.mjs';
 import { createGitHubApp, githubAppConfigFromEnv } from './github-app.mjs';
@@ -213,7 +214,18 @@ export async function startCollector(config = collectorConfigFromEnv()) {
       let pathname;
       try { pathname = decodeURIComponent(url.pathname); }
       catch { json(response, 400, { error: 'Invalid path' }); return; }
-      const fallback = pathname === '/' || pathname === '/connections' || pathname.startsWith('/runs/');
+      const key = runKeyFromPath(url.pathname);
+      if (key) {
+        const path = runPath(key);
+        const redundant = isRunRepository(key, url.searchParams.get('repository'));
+        if (redundant) url.searchParams.delete('repository');
+        if (redundant || path !== url.pathname) {
+          response.writeHead(302, { location: path + url.search, 'cache-control': 'no-store' });
+          response.end();
+          return;
+        }
+      }
+      const fallback = pathname === '/' || pathname === '/connections' || !!key;
       const file = fallback ? resolve(staticDirectory, 'index.html') : resolve(staticDirectory, `.${pathname}`);
       if (file !== staticDirectory && !file.startsWith(`${staticDirectory}${sep}`)) { json(response, 404, { error: 'File not found' }); return; }
       let info;
@@ -252,7 +264,7 @@ export async function startCollector(config = collectorConfigFromEnv()) {
         authenticate.authorizeInvocation(identity, registration);
         const result = store.register(registration);
         onChange(result);
-        callback(null, { invocationId: result.invocationId, runKey: result.runKey, reportUrl: `${app ? config.githubApp.publicUrl : httpAddress}/runs/${encodeURIComponent(result.runKey)}` });
+        callback(null, { invocationId: result.invocationId, runKey: result.runKey, reportUrl: (app ? config.githubApp.publicUrl : httpAddress) + runPath(result.runKey) });
       })().catch(error => callback(rpcError(error)));
       pendingRpc.add(task);
       void task.finally(() => pendingRpc.delete(task));

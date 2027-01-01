@@ -166,7 +166,7 @@ test('GitHub service discovers durable runs before telemetry and isolates two us
     repository: 'team/alpha', repositoryId: '1', runId: '22', runAttempt: 1,
   }, job: { jobId: 'build', checkRunId: '33' } }, token);
   assert.equal(registered.runKey, alphaId);
-  assert.match(registered.reportUrl, /^https:\/\/dashboard\.example\.test\/runs\//);
+  assert.equal(registered.reportUrl, 'https://dashboard.example.test/team/alpha/runs/22/attempts/1');
   assert.equal(f.collector.store.listRuns().length, 2);
   const detail = await (await f.request(`/api/runs/${encodeURIComponent(alphaId)}`, { headers: { cookie: alice.cookie } })).json();
   assert.equal(detail.run.invocationCount, 1); assert.equal(detail.run.workflowStatus, 'running');

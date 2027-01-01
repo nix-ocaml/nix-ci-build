@@ -247,7 +247,7 @@ test(
       });
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
-      const path = `/runs/${encodeURIComponent(teamRun.id)}`;
+      const path = "/nix-ocaml/nix-overlays/runs/123/attempts/1";
       await page.goto(origin + path + "?auth_error=github");
       await page.getByRole("link", { name: "Continue with GitHub" }).waitFor();
       assert.equal(runsRequests, 0);
@@ -339,9 +339,10 @@ test(
       assert.equal(await page.locator(".run-list-item").count(), 1);
       assert.equal(new URL(page.url()).searchParams.get("workspace"), "10");
       assert.equal(
-        new URL(page.url()).searchParams.get("repository"),
-        "alice/toolbox",
+        new URL(page.url()).pathname,
+        "/alice/toolbox/runs/456/attempts/1",
       );
+      assert.equal(new URL(page.url()).searchParams.has("repository"), false);
       await page.reload();
       await page
         .getByRole("heading", { name: "Personal build", exact: true })
