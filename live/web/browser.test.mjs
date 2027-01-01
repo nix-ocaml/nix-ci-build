@@ -245,6 +245,7 @@ test(
       const left = slider("Time window start");
       const right = slider("Time window end");
       const window = slider("Time window position");
+      const gripVisible = (handle) => handle.locator("span").isVisible();
       const read = async (handle) =>
         Number(await handle.getAttribute("aria-valuenow"));
       const plot = timeline.locator(".overview-plot");
@@ -272,6 +273,10 @@ test(
       await left.waitFor();
       const tooltip = timeline.getByRole("tooltip");
       const axis = timeline.locator(".pt-axis .pt-track");
+      assert.equal(await gripVisible(left), false);
+      await left.hover();
+      assert.equal(await gripVisible(left), true);
+      assert.equal(await gripVisible(right), false);
       await hoverAt(plot, 0.1);
       await tooltip.waitFor();
       assert.match(await tooltip.innerText(), /Running jobs\s+1/);
@@ -304,6 +309,11 @@ test(
       assert.equal(await read(left), 0);
       const full = await read(right);
       await drag(left, 0.2);
+      assert.equal(
+        await left.evaluate((el) => el.matches(":focus-visible")),
+        false,
+      );
+      assert.equal(await gripVisible(right), true);
       await drag(right, -0.4);
       assert.ok(
         (await read(left)) > full * 0.15 && (await read(right)) < full * 0.65,
@@ -324,6 +334,9 @@ test(
       await window.dblclick();
       assert.ok((await read(right)) >= full);
       assert.equal(await timeline.locator(".pt-dim").count(), 0);
+      assert.equal(await gripVisible(left), false);
+      await page.keyboard.press("Tab");
+      assert.equal(await gripVisible(left), true);
       await page.getByRole("tab", { name: /Package activity/ }).click();
       await page
         .locator('.job-detail[aria-label="Job details: native-5.4"]')

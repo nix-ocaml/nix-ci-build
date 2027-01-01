@@ -178,9 +178,8 @@ export default function TimelineOverview({
       original: [...current.current],
       moved: false,
     };
-    event.target.closest("[role=slider]")?.focus({ preventScroll: true });
+    // Native pointer focus keeps the keyboard focus ring off pointer drags.
     plot.current.setPointerCapture(event.pointerId);
-    event.preventDefault();
   }
   function pointerMove(event) {
     const active = gesture.current;

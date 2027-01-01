@@ -124,34 +124,35 @@
   top: 0;
   bottom: 0;
   width: 15px;
-  background: var(--accent-9);
-  color: var(--accent-contrast);
-  border-radius: 4px;
   display: grid;
-  place-items: center;
+  align-items: center;
   cursor: ew-resize;
   touch-action: none;
   z-index: 2;
 }
 .timeline-overview .overview-handle-start {
-  left: 0;
-  border-radius: 4px 0 0 4px;
-  transform: translateX(-100%);
+  right: 100%;
+  justify-items: end;
 }
 .timeline-overview .overview-handle-end {
-  right: 0;
-  border-radius: 0 4px 4px 0;
-  transform: translateX(100%);
+  left: 100%;
+  justify-items: start;
 }
+/* Only the grip changes. Keep the full hit area outside the data. */
 .timeline-overview .overview-handle > span {
-  width: 4px;
-  height: 18px;
-  border-inline: 1px solid currentColor;
+  width: 3px;
+  height: 20px;
+  border-radius: 2px;
+  background: var(--accent-9);
   pointer-events: none;
 }
-.timeline-overview .overview-handle:hover {
+.timeline-overview .is-full .overview-handle > span {
+  visibility: hidden;
+}
+.timeline-overview .overview-handle:is(:hover, :focus-visible) > span {
+  visibility: visible;
   background: var(--accent-10);
-  box-shadow: 0 0 0 3px var(--accent-a4);
+  box-shadow: 0 0 0 2px var(--accent-a4);
 }
 @media (pointer: coarse) {
   .timeline-overview .overview-range {
