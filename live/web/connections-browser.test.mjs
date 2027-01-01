@@ -287,7 +287,7 @@ test(
       await page.getByText("Check out source", { exact: true }).waitFor();
       assert.equal(
         await page.locator(".run-heading-status").innerText(),
-        "WORKFLOW\nFAILED\nGitHub Actions",
+        "WORKFLOW\nFailed\nGitHub Actions",
       );
       assert.equal(
         await page.locator(".workflow-evidence").innerText(),
@@ -324,11 +324,7 @@ test(
         fullPage: true,
       });
       await page.getByRole("button", { name: "Dark", exact: true }).click();
-      assert.ok(
-        (await page.locator("body").getAttribute("class")).includes(
-          "dark-mode",
-        ),
-      );
+      await page.locator(".radix-themes.dark").first().waitFor();
       await page.screenshot({
         path: `${screenshotDir}/connections-dark.png`,
         fullPage: true,

@@ -68,11 +68,11 @@ gRPC on `127.0.0.1:50051`. Both listeners bind to loopback. Configuration:
 | `NIX_CI_LIVE_GRPC_PORT` | Ingestion port; default `50051`. |
 | `NIX_CI_LIVE_GITHUB_TOKEN` | Optional collector-side token with Actions read access for local job/step reconciliation. Service mode uses installation tokens instead. |
 
-The local UI extends the existing Druids preview with repository/run browsing,
-PR/branch/commit metadata, workflow attempts, the evolving matrix, and per-job
-build waterfalls. It uses the published Druids package as a dependency; it is
-not included in the action bundle or the Nix builder. Browser updates use SSE;
-runner-to-collector uploads use gRPC/protobuf.
+The dashboard shows repositories, workflow attempts, PRs, branches, commits,
+the evolving matrix, and per-job build waterfalls. It uses Radix Themes for
+the interface and TanStack Table for sorting and paging through activities.
+These dependencies stay in the dashboard bundle. Browsers receive updates
+over SSE and runners upload events to the collector over gRPC/protobuf.
 
 With GitHub reconciliation enabled, the dashboard also has GitHub's runner
 queues, steps, and final conclusions. The token stays on the collector. Without

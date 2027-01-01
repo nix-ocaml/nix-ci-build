@@ -5,8 +5,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Text } from "@datadog/druids/typography/Text";
-import { Button } from "@datadog/druids/form/Button";
+import { Button, Text } from "@radix-ui/themes";
 import {
   clampWindow,
   panWindow,
@@ -252,7 +251,7 @@ export default function TimelineOverview({ model, view, setWindow }) {
       aria-label="Run overview and time window"
     >
       <div className="overview-heading">
-        <Text as="strong" size="xs" weight="bold">
+        <Text as="span" size="1" weight="bold">
           Overview
         </Text>
         <div className="overview-legend" aria-label="Observed concurrency">
@@ -272,12 +271,9 @@ export default function TimelineOverview({ model, view, setWindow }) {
               : `${peak} peak lanes`}
           </span>
         </div>
-        <Button
-          isTitleCased={false}
-          size="xs"
-          label="Full run"
-          onClick={reset}
-        />
+        <Button size="1" onClick={reset}>
+          Full run
+        </Button>
       </div>
       <div className="overview-range">
         <div
@@ -405,7 +401,7 @@ export default function TimelineOverview({ model, view, setWindow }) {
           {rangeLabel}
           <span> · {formatTime(span, precision)} window</span>
         </output>
-        <Text as="span" size="xs" variant="secondary">
+        <Text as="span" size="1" color="gray">
           Double-click to reset
         </Text>
       </div>

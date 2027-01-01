@@ -65,7 +65,7 @@
 .pt-row {
   display: grid;
   grid-template-columns: clamp(185px, 27%, 340px) minmax(0, 1fr) 76px;
-  min-height: 34px;
+  min-height: 40px;
   align-items: stretch;
   border-top: 1px solid color-mix(in srgb, var(--pt-border) 70%, transparent);
 }
@@ -117,6 +117,15 @@
   text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;
+}
+.pt-label > span:last-of-type {
+  font-weight: 520;
+}
+.pt-label small,
+.pt-duration,
+.pt-axis .pt-track {
+  font-family: var(--code-font-family);
+  font-size: 11px;
 }
 .pt-label small {
   color: var(--pt-muted);

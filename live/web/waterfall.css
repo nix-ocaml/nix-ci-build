@@ -48,10 +48,7 @@
   transform: none;
   border-left: 1px solid var(--ui-border);
   padding: 0;
-  font:
-    10px "Roboto Mono",
-    ui-monospace,
-    monospace;
+  font: 10px var(--code-font-family);
 }
 .trace-waterfall .wf-tick > span {
   position: absolute;
@@ -71,10 +68,7 @@
   left: 4px;
   top: 9px;
   transform: none !important;
-  font:
-    10px "Roboto Mono",
-    ui-monospace,
-    monospace;
+  font: 10px var(--code-font-family);
 }
 .trace-waterfall .waterfall-viewport {
   min-width: 0;
@@ -244,10 +238,7 @@
   border: 1px solid color-mix(in srgb, var(--bar-color) 70%, var(--ui-text));
   border-radius: 2px;
   background: var(--bar-color);
-  font:
-    10px "Roboto Mono",
-    ui-monospace,
-    monospace;
+  font: 10px var(--code-font-family);
   color: #1e1727;
   line-height: normal;
   text-align: left;
@@ -270,10 +261,7 @@
   align-items: center;
   padding-left: 6px;
   color: var(--ui-text-secondary);
-  font:
-    10px "Roboto Mono",
-    ui-monospace,
-    monospace;
+  font: 10px var(--code-font-family);
   white-space: nowrap;
   pointer-events: none;
 }
@@ -356,10 +344,7 @@
   background: var(--report-accent);
   border-radius: 2px;
   white-space: nowrap;
-  font:
-    10px "Roboto Mono",
-    ui-monospace,
-    monospace;
+  font: 10px var(--code-font-family);
   box-shadow: 0 1px 4px #0002;
 }
 .trace-waterfall[data-gesture="pan"] .wf-chart,
@@ -408,10 +393,7 @@
 }
 .trace-waterfall .wf-selection-name > span:last-child {
   white-space: nowrap;
-  font:
-    10px "Roboto Mono",
-    ui-monospace,
-    monospace;
+  font: 10px var(--code-font-family);
 }
 .trace-waterfall .wf-selection-actions {
   display: flex;
@@ -467,10 +449,7 @@
   margin: 12px 0;
 }
 .trace-waterfall .wf-shortcuts dt {
-  font:
-    10px "Roboto Mono",
-    ui-monospace,
-    monospace;
+  font: 10px var(--code-font-family);
   color: var(--ui-text);
 }
 .trace-waterfall .wf-shortcuts dd {
@@ -530,10 +509,7 @@
 }
 .trace-waterfall .wf-tooltip-stats dd {
   margin: 0;
-  font:
-    11px "Roboto Mono",
-    ui-monospace,
-    monospace;
+  font: 11px var(--code-font-family);
   color: var(--ui-text);
 }
 .trace-waterfall .wf-tooltip-note,

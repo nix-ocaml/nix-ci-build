@@ -7,8 +7,8 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Button } from "@datadog/druids/form/Button";
-import { Text } from "@datadog/druids/typography/Text";
+import { Text } from "@radix-ui/themes";
+import { ToolButton } from "./controls.jsx";
 import { Query } from "./model.js";
 import {
   clampWindow,
@@ -89,10 +89,6 @@ function Chevron({ expanded }) {
       <path d={expanded ? "M3 4.5 6 7.5 9 4.5" : "M4.5 3 7.5 6 4.5 9"} />
     </svg>
   );
-}
-
-function ActionButton(props) {
-  return <Button isTitleCased={false} size="xs" isBorderless {...props} />;
 }
 
 export default function Waterfall({
@@ -552,10 +548,10 @@ export default function Waterfall({
     >
       <div className="waterfall-axis">
         <div className="wf-axis-label">
-          <Text size="xs" weight="bold">
+          <Text size="1" weight="bold">
             Activity
           </Text>
-          <Text size="xs" variant="secondary">
+          <Text size="1" color="gray">
             {count(rows.length)}
           </Text>
           <span className="wf-axis-duration">Duration</span>
@@ -753,13 +749,13 @@ export default function Waterfall({
           })}
           {!entries.length && (
             <div className="wf-empty">
-              <Text size="md" weight="bold">
+              <Text size="3" weight="bold">
                 No activities match this view
               </Text>
-              <Text size="sm" variant="secondary">
+              <Text size="2" color="gray">
                 Widen the time window or reset your filters.
               </Text>
-              <ActionButton
+              <ToolButton
                 label="Fit full run"
                 onClick={() => setWindow(model.start, model.end)}
               />
@@ -864,17 +860,17 @@ export default function Waterfall({
           <>
             <div className="wf-selection-name">
               <i style={{ background: kindInfo(activeEntry.row).color }} />
-              <Text size="xs" weight="bold" hasEllipsis>
+              <Text size="1" weight="bold" truncate>
                 {activeEntry.name}
               </Text>
               <span>{elapsed(activeEntry.seconds)}</span>
             </div>
             <div className="wf-selection-actions">
-              <ActionButton
+              <ToolButton
                 label="Focus interval"
                 onClick={() => focusEntry(activeEntry)}
               />
-              <ActionButton
+              <ToolButton
                 label="Filter name"
                 onClick={() =>
                   patch({
@@ -885,7 +881,7 @@ export default function Waterfall({
                   })
                 }
               />
-              {log && <ActionButton label="Open log ↗" href={log} isExternal />}
+              {log && <ToolButton label="Open log ↗" href={log} />}
             </div>
           </>
         ) : (
@@ -940,11 +936,11 @@ export default function Waterfall({
             {tipEntry.phase ? "Build phase" : kindInfo(tipEntry.row).label}
             <span>{tipEntry.row.state}</span>
           </div>
-          <Text as="div" size="sm" weight="bold" overflowWrap="anywhere">
+          <Text as="div" size="2" weight="bold" overflowWrap="anywhere">
             {tipEntry.name}
           </Text>
           {tipEntry.phase && (
-            <Text as="div" size="xs" variant="secondary" hasEllipsis>
+            <Text as="div" size="1" color="gray" truncate>
               {tipEntry.row.name}
             </Text>
           )}

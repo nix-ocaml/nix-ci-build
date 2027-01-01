@@ -6,16 +6,50 @@ import React, {
   useState,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { DruidsEnvironment } from "@datadog/druids/layout/DruidsEnvironment";
-import { Text } from "@datadog/druids/typography/Text";
-import { Button as DruidsButton } from "@datadog/druids/form/Button";
-import { InputSearch } from "@datadog/druids/form/InputSearch";
-import { Select } from "@datadog/druids/form/Select";
-import { Checkbox } from "@datadog/druids/form/Checkbox";
-import { ProminentTabList } from "@datadog/druids/nav/ProminentTabList";
-import { StatusPill } from "@datadog/druids/pills/StatusPill";
-import { Table } from "@datadog/druids/table/Table";
-import "@datadog/druids/styles.css";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Heading,
+  SegmentedControl,
+  Tabs,
+  Text,
+} from "@radix-ui/themes";
+import {
+  Activity,
+  ArrowRight,
+  ArrowRightLeft,
+  Boxes,
+  Box,
+  Check,
+  ChevronRight,
+  Clock3,
+  ExternalLink,
+  GitBranch,
+  GitCommitHorizontal,
+  LayoutGrid,
+  ListChecks,
+  ListFilter,
+  Menu,
+  Moon,
+  Pause,
+  Play,
+  Sun,
+  TriangleAlert,
+  Users,
+  X,
+} from "lucide-react";
+import {
+  Status,
+  STATUS_LABEL,
+  STATUS_COLOR,
+  DashboardTheme,
+  Choice,
+  SearchField,
+  ToolButton,
+} from "./controls.jsx";
+import ActivityTable from "./activity-table.jsx";
+import "@radix-ui/themes/styles.css";
 import "./style.css";
 import PipelineTime from "./pipeline-time.jsx";
 import Waterfall from "./waterfall.jsx";
@@ -47,34 +81,6 @@ import {
   timestamp,
 } from "./model.js";
 
-function Button(props) {
-  return <DruidsButton isTitleCased={false} {...props} />;
-}
-const STATUS_LABEL = {
-  planned: "Planned",
-  queued: "Queued",
-  running: "Running",
-  success: "Succeeded",
-  failed: "Failed",
-  cancelled: "Cancelled",
-  blocked: "Blocked",
-  unknown: "Unknown",
-  incomplete: "Incomplete",
-  stale: "No heartbeat",
-  skipped: "Skipped",
-};
-const STATUS_COLOR = {
-  running: "#7b50c9",
-  success: "#36a477",
-  failed: "#dc535f",
-  stale: "#c68d29",
-  incomplete: "#c68d29",
-  blocked: "#a77432",
-  queued: "#6c86ba",
-  planned: "#9da5b6",
-  unknown: "#9da5b6",
-  cancelled: "#8f96a3",
-};
 const KINDS_COLOR = {
   build: "#9d72c6",
   download: "#4a9fad",
@@ -86,72 +92,26 @@ const KINDS_COLOR = {
   request: "#8796b0",
 };
 
+const icons = {
+  runs: LayoutGrid,
+  branch: GitBranch,
+  commit: GitCommitHorizontal,
+  arrow: ArrowRight,
+  external: ExternalLink,
+  pulse: Activity,
+  chevron: ChevronRight,
+  clock: Clock3,
+  filter: ListFilter,
+  check: Check,
+  alert: TriangleAlert,
+  close: X,
+  menu: Menu,
+  pause: Pause,
+  play: Play,
+};
 function Icon({ name, size = 18, ...props }) {
-  const paths = {
-    runs: "M4 4h6v6H4zm10 0h6v6h-6zM4 14h6v6H4zm10 0h6v6h-6z",
-    branch: "M6 3v12a4 4 0 0 0 4 4h2m6-14v4a4 4 0 0 1-4 4H6",
-    commit: "M3 12h5m8 0h5M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
-    arrow: "M5 12h14m-5-5 5 5-5 5",
-    external: "M13 4h7v7m0-7L10 14M9 5H5v15h15v-5",
-    pulse: "M2 12h4l3-8 5 16 3-8h5",
-    chevron: "m9 5 7 7-7 7",
-    clock: "M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0",
-    filter: "M4 6h16M7 12h10m-7 6h4",
-    check: "m5 12 4 4L19 6",
-    alert: "M12 8v5m0 3v.2M2 20h20L12 3Z",
-    close: "m6 6 12 12M6 18 18 6",
-    menu: "M4 6h16M4 12h16M4 18h16",
-    pause: "M8 5v14M16 5v14",
-    play: "m8 4 12 8-12 8Z",
-  };
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      {...props}
-    >
-      <path d={paths[name] || paths.runs} />
-    </svg>
-  );
-}
-function Status({ state, compact = false }) {
-  const status = typeof state === "string" ? state : statusOf(state);
-  const label = STATUS_LABEL[status] || status;
-  if (compact)
-    return (
-      <span
-        className={`status-dot ${status}`}
-        style={{
-          "--status-color": STATUS_COLOR[status] || STATUS_COLOR.unknown,
-        }}
-        title={label}
-        aria-label={label}
-      />
-    );
-  return (
-    <StatusPill
-      size="sm"
-      isSoft
-      level={
-        status === "failed"
-          ? "danger"
-          : status === "success"
-            ? "success"
-            : status === "running"
-              ? "in-progress"
-              : "default"
-      }
-    >
-      {label}
-    </StatusPill>
-  );
+  const Symbol = icons[name];
+  return <Symbol size={size} strokeWidth={1.7} aria-hidden="true" {...props} />;
 }
 function External({ href, children, className = "" }) {
   const url = safeUrl(href);
@@ -175,19 +135,22 @@ function Empty({ title, children, icon = "pulse" }) {
       <div className="empty-icon">
         <Icon name={icon} size={28} />
       </div>
-      <Text as="h2" size="lg" weight="bold">
+      <Heading as="h2" size="4" weight="bold">
         {title}
-      </Text>
-      <Text as="p" size="sm" variant="secondary">
+      </Heading>
+      <Text as="p" size="2" color="gray">
         {children}
       </Text>
     </div>
   );
 }
-function Metric({ label, value, hint, color }) {
+function Metric({ icon: MetricIcon, label, value, hint, color }) {
   return (
     <div className="metric">
-      <span className="metric-label">{label}</span>
+      <span className="metric-label">
+        <MetricIcon size={14} aria-hidden="true" />
+        {label}
+      </span>
       <strong style={color ? { color } : undefined}>{value}</strong>
       <span className="metric-hint">{hint}</span>
     </div>
@@ -293,7 +256,7 @@ function App() {
       filterWorkspaceRuns([live.payload.run], session).length > 0);
   if (!authorized)
     return (
-      <DruidsEnvironment defaultThemePreference={theme}>
+      <DashboardTheme appearance={theme}>
         <SessionScreen
           session={session}
           loading={account.loading}
@@ -303,56 +266,16 @@ function App() {
           theme={theme}
           toggleTheme={() => setTheme(theme === "light" ? "dark" : "light")}
         />
-      </DruidsEnvironment>
+      </DashboardTheme>
     );
   return (
-    <DruidsEnvironment defaultThemePreference={theme}>
+    <DashboardTheme appearance={theme}>
       <div className="observatory">
         <a className="skip-link" href="#main">
           Skip to build details
         </a>
-        <nav className="app-rail" aria-label="Application">
-          <div className="brand-symbol" title="Nix CI Build">
-            <svg viewBox="0 0 32 32" aria-hidden="true">
-              <path d="m16 2 12 7v14l-12 7L4 23V9Z" />
-              <path d="m10 12 6 4 6-4M16 16v8M10 12V8m12 4V8" />
-            </svg>
-          </div>
-          <button
-            className={`rail-item ${route.page === "runs" ? "active" : ""}`}
-            title="Build runs"
-            aria-label="Build runs"
-            onClick={() => navigate({ page: "runs" })}
-          >
-            <Icon name="runs" />
-          </button>
-          {session.mode === "github" && (
-            <button
-              className={`rail-item ${route.page === "connections" ? "active" : ""}`}
-              title="Connections"
-              aria-label="Connections"
-              onClick={openConnections}
-            >
-              <Icon name="branch" />
-            </button>
-          )}
-          {session.user ? (
-            <button
-              className="rail-account"
-              title={`Signed in as ${session.user.login}`}
-              aria-label="Your GitHub connections"
-              onClick={openConnections}
-            >
-              <Avatar account={session.user} />
-            </button>
-          ) : (
-            <div className="rail-foot" title="Local workspace">
-              L
-            </div>
-          )}
-        </nav>
         <header className="app-header">
-          <div className="header-title">
+          <nav className="header-title" aria-label="Application">
             <button
               className="icon-button mobile-only"
               aria-label="Show build runs"
@@ -360,15 +283,38 @@ function App() {
             >
               <Icon name="menu" />
             </button>
-            <Text size="sm" weight="bold">
-              Build Observatory
-            </Text>
-            <span className="header-divider" />
-            <span className="header-section">CI visibility</span>
-            {session.mode === "local" && (
-              <span className="local-badge">LOCAL</span>
+            <button
+              className="brand"
+              aria-label="Build runs"
+              onClick={() => navigate({ page: "runs" })}
+            >
+              <span className="brand-symbol">
+                <Boxes size={20} aria-hidden="true" />
+              </span>
+              <span>Build Observatory</span>
+            </button>
+            {session.mode === "local" ? (
+              <Badge
+                color="gray"
+                variant="outline"
+                size="1"
+                className="local-badge"
+              >
+                Local
+              </Badge>
+            ) : (
+              <Button
+                variant={route.page === "connections" ? "soft" : "ghost"}
+                size="1"
+                color="gray"
+                aria-label="Connections"
+                onClick={openConnections}
+                className="connections-link"
+              >
+                <Users size={15} aria-hidden="true" /> <span>Connections</span>
+              </Button>
             )}
-          </div>
+          </nav>
           <div className="header-actions">
             <span className={`connection ${connection}`} role="status">
               <i />
@@ -383,17 +329,29 @@ function App() {
                       : "Connecting"}
               {paused && live.pending ? " · new activity" : ""}
             </span>
-            <Button
+            <ToolButton
               label={paused ? "Resume" : "Pause"}
-              size="xs"
-              isBorderless
               onClick={() => setPaused(!paused)}
             />
-            <Button label="Copy link" size="xs" isBorderless onClick={copy} />
-            <Button
-              label={theme === "light" ? "Dark" : "Light"}
-              size="xs"
-              isBorderless
+            <ToolButton
+              className="copy-link"
+              label="Copy link"
+              onClick={copy}
+            />
+            <ToolButton
+              label={
+                theme === "light" ? (
+                  <>
+                    <Moon size={13} aria-hidden="true" />
+                    Dark
+                  </>
+                ) : (
+                  <>
+                    <Sun size={13} aria-hidden="true" />
+                    Light
+                  </>
+                )
+              }
               onClick={() => setTheme(theme === "light" ? "dark" : "light")}
             />
             {session.user && (
@@ -494,7 +452,9 @@ function App() {
                         : "Your selected view is preserved. Choose another run or try again."}
                     </span>
                   </div>
-                  <Button label="Retry" size="sm" onClick={live.refresh} />
+                  <Button size="2" onClick={live.refresh}>
+                    Retry
+                  </Button>
                 </div>
               )}
               {paused && (
@@ -504,10 +464,8 @@ function App() {
                     Updates paused. This view is fixed to the last received
                     snapshot.
                   </span>
-                  <Button
+                  <ToolButton
                     label="Resume live"
-                    size="xs"
-                    isBorderless
                     onClick={() => setPaused(false)}
                   />
                 </div>
@@ -564,7 +522,7 @@ function App() {
           </div>
         )}
       </div>
-    </DruidsEnvironment>
+    </DashboardTheme>
   );
 }
 
@@ -586,42 +544,34 @@ function RunList({ runs, selected, onSelect, now, loading }) {
     <>
       <div className="run-list-heading">
         <div>
-          <Text as="h1" size="md" weight="bold">
+          <Activity size={16} aria-hidden="true" />
+          <Heading as="h2" size="2" weight="bold">
             Build runs
-          </Text>
-          <span className="count-badge">{runs.length}</span>
+          </Heading>
+          <Badge size="1" color="gray" variant="outline">
+            {runs.length}
+          </Badge>
         </div>
-        <Text as="p" size="xs" variant="secondary">
-          Every matrix. Every package. One view.
-        </Text>
-        <InputSearch
+
+        <SearchField
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="Repository, branch, PR…"
-          size="sm"
-          isFullWidth
-          ariaAttrs={{ "aria-label": "Search build runs" }}
+          label="Search build runs"
         />
-        <div
-          className="segmented-filter"
-          role="group"
+        <SegmentedControl.Root
+          className="run-filter"
+          value={filter}
+          onValueChange={setFilter}
           aria-label="Filter build runs"
+          size="1"
         >
-          {[
-            ["all", "All runs"],
-            ["active", "Active"],
-            ["attention", "Attention"],
-          ].map(([id, label]) => (
-            <button
-              key={id}
-              className={filter === id ? "active" : ""}
-              onClick={() => setFilter(id)}
-              aria-pressed={filter === id}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+          <SegmentedControl.Item value="all">All runs</SegmentedControl.Item>
+          <SegmentedControl.Item value="active">Active</SegmentedControl.Item>
+          <SegmentedControl.Item value="attention">
+            Attention
+          </SegmentedControl.Item>
+        </SegmentedControl.Root>
       </div>
       <div className="run-list">
         {filtered.map((run) => (
@@ -663,19 +613,21 @@ function RunList({ runs, selected, onSelect, now, loading }) {
               </span>
               <span>{ago(run.startedAt || run.updatedAt, now)}</span>
             </div>
-            <div className="run-mini-progress" aria-hidden="true">
-              {Object.entries(run.counts || {})
-                .filter(([state, count]) => state !== "total" && count > 0)
-                .map(([state, count]) => (
-                  <i
-                    key={state}
-                    style={{
-                      flex: count,
-                      background: STATUS_COLOR[state] || STATUS_COLOR.unknown,
-                    }}
-                  />
-                ))}
-            </div>
+            {!TERMINAL.has(overallStatus(run, statusOf(run))) && (
+              <div className="run-mini-progress" aria-hidden="true">
+                {Object.entries(run.counts || {})
+                  .filter(([state, count]) => state !== "total" && count > 0)
+                  .map(([state, count]) => (
+                    <i
+                      key={state}
+                      style={{
+                        flex: count,
+                        background: STATUS_COLOR[state] || STATUS_COLOR.unknown,
+                      }}
+                    />
+                  ))}
+              </div>
+            )}
           </button>
         ))}
         {!filtered.length && (
@@ -769,20 +721,17 @@ function RunView({ payload, now, route, navigate, paused }) {
       value: "pipeline",
       label: "Pipeline",
       count: current.length,
-      maxCount: 100000,
     },
-    { value: "jobs", label: "Jobs", count: jobs.length, maxCount: 100000 },
+    { value: "jobs", label: "Jobs", count: jobs.length },
     {
       value: "activity",
       label: "Package activity",
       count: activities.length,
-      maxCount: 100000,
     },
     {
       value: "workflow",
       label: "Workflow steps",
       count: githubJobs.length,
-      maxCount: 100000,
     },
     {
       value: "diagnostics",
@@ -933,6 +882,7 @@ function RunView({ payload, now, route, navigate, paused }) {
           aria-label="Workflow metrics"
         >
           <Metric
+            icon={Clock3}
             label="Workflow time"
             value={duration(elapsed(run, now))}
             hint={
@@ -940,16 +890,19 @@ function RunView({ payload, now, route, navigate, paused }) {
             }
           />
           <Metric
+            icon={ListChecks}
             label="Runner jobs"
             value={githubJobs.length}
             hint="Jobs reported by GitHub"
           />
           <Metric
+            icon={Activity}
             label="Running / queued"
             value={`${githubJobs.filter((job) => job.status === "in_progress").length} / ${githubJobs.filter((job) => ["queued", "waiting", "requested", "pending"].includes(job.status)).length}`}
             hint="Current runner status"
           />
           <Metric
+            icon={Box}
             label="Completed jobs"
             value={
               githubJobs.filter((job) => job.status === "completed").length
@@ -957,11 +910,13 @@ function RunView({ payload, now, route, navigate, paused }) {
             hint="Includes failures and skips"
           />
           <Metric
+            icon={Boxes}
             label="Build reports"
             value={workflowFinished ? "None received" : "Awaiting"}
             hint="No build reports received"
           />
           <Metric
+            icon={TriangleAlert}
             label="Failed jobs"
             value={githubFailures.length}
             hint="Includes setup and upload"
@@ -971,6 +926,7 @@ function RunView({ payload, now, route, navigate, paused }) {
       ) : (
         <section className="run-metrics" aria-label="Run metrics">
           <Metric
+            icon={Clock3}
             label={
               run.workflowStartedAt ? "Workflow time" : "Observed wall time"
             }
@@ -986,11 +942,18 @@ function RunView({ payload, now, route, navigate, paused }) {
             }
           />
           <Metric
+            icon={ListChecks}
             label="Jobs completed"
             value={`${counts.success + counts.failed + counts.cancelled + counts.blocked} / ${current.length}`}
             hint="Of currently known jobs"
+            color={
+              current.length > 0 && counts.success === current.length
+                ? "var(--green-11)"
+                : undefined
+            }
           />
           <Metric
+            icon={Activity}
             label="Running / queued"
             value={`${counts.running} / ${counts.queued + counts.planned}`}
             hint={
@@ -1001,6 +964,7 @@ function RunView({ payload, now, route, navigate, paused }) {
             color={counts.running ? "var(--report-accent)" : undefined}
           />
           <Metric
+            icon={Box}
             label="Roots built / cached"
             value={`${number(metric("built"))} / ${number(metric("cached"))}`}
             hint={
@@ -1013,6 +977,7 @@ function RunView({ payload, now, route, navigate, paused }) {
             }
           />
           <Metric
+            icon={ArrowRightLeft}
             label={metric("imports") ? "Downloads / imports" : "Downloads"}
             value={
               metric("imports")
@@ -1028,6 +993,7 @@ function RunView({ payload, now, route, navigate, paused }) {
             }
           />
           <Metric
+            icon={TriangleAlert}
             label="Needs attention"
             value={attention.length + additionalWorkflowFailures}
             hint={
@@ -1037,7 +1003,7 @@ function RunView({ payload, now, route, navigate, paused }) {
                   ? `${counts.failed} failed jobs`
                   : counts.stale
                     ? "Check producer connectivity"
-                    : "Failures and uncertain outcomes"
+                    : "Failures or missing results"
             }
             color={
               counts.failed || githubFailures.length
@@ -1047,48 +1013,121 @@ function RunView({ payload, now, route, navigate, paused }) {
           />
         </section>
       )}
-      <section className="run-workspace">
-        <ProminentTabList
-          tabs={tabs}
-          selectedTab={validTab}
-          onTabChange={(tab) => navigate({ tab })}
-          impact="low"
-          hasRoundedTabs={false}
-        />
-        {validTab === "pipeline" && (
-          <PipelineTime
-            key={run.id}
-            payload={payload}
-            now={now}
-            inspect={(job) => navigate({ jobKey: job.key, tab: "activity" })}
-          />
-        )}
-        {validTab === "pipeline" && waitingForTelemetry ? (
-          <>
-            <div
-              className={`reporter-waiting ${workflowState === "failed" ? "workflow-failed" : ""}`}
-            >
-              <span className="reporter-waiting-icon">
-                <Icon name={workflowState === "failed" ? "alert" : "pulse"} />
-              </span>
-              <div>
-                <h2>
-                  {workflowFinished
-                    ? run.reportState === "pending"
-                      ? "Retrieving build reports"
-                      : "Workflow finished without build reports"
-                    : "Your workflow is underway"}
-                </h2>
-                <p>
-                  {workflowFinished
-                    ? run.reportState === "pending"
-                      ? "GitHub has finished. The collector is checking for saved plans and worker reports."
-                      : "No build reports have arrived for this run. Inspect the runner jobs and steps below, including any failures before the build started."
-                    : "Runner jobs appear as GitHub starts them. Package timelines and the dependency pipeline will join this view when build reports arrive."}
-                </p>
+      <Tabs.Root
+        className="run-workspace"
+        value={validTab}
+        onValueChange={(tab) => navigate({ tab })}
+      >
+        <Tabs.List aria-label="Run views" className="run-tabs">
+          {tabs.map((tab) => (
+            <Tabs.Trigger key={tab.value} value={tab.value}>
+              {tab.label}
+              <Badge
+                color={tab.countLevel === "danger" ? "red" : "gray"}
+                size="1"
+              >
+                {number(tab.count)}
+              </Badge>
+            </Tabs.Trigger>
+          ))}
+        </Tabs.List>
+        <Tabs.Content value={validTab}>
+          {validTab === "pipeline" && (
+            <PipelineTime
+              key={run.id}
+              payload={payload}
+              now={now}
+              inspect={(job) => navigate({ jobKey: job.key, tab: "activity" })}
+            />
+          )}
+          {validTab === "pipeline" && waitingForTelemetry ? (
+            <>
+              <div
+                className={`reporter-waiting ${workflowState === "failed" ? "workflow-failed" : ""}`}
+              >
+                <span className="reporter-waiting-icon">
+                  <Icon name={workflowState === "failed" ? "alert" : "pulse"} />
+                </span>
+                <div>
+                  <h2>
+                    {workflowFinished
+                      ? run.reportState === "pending"
+                        ? "Retrieving build reports"
+                        : "Workflow finished without build reports"
+                      : "Your workflow is underway"}
+                  </h2>
+                  <p>
+                    {workflowFinished
+                      ? run.reportState === "pending"
+                        ? "GitHub has finished. The collector is checking for saved plans and worker reports."
+                        : "No build reports have arrived for this run. Inspect the runner jobs and steps below, including any failures before the build started."
+                      : "Runner jobs appear as GitHub starts them. Package timelines and the dependency pipeline will join this view when build reports arrive."}
+                  </p>
+                </div>
+                <Status state={workflowState} />
               </div>
-              <Status state={workflowState} />
-            </div>
+              <WorkflowSteps
+                github={github}
+                jobs={githubJobs}
+                invocations={jobs}
+                select={choose}
+                now={now}
+              />
+            </>
+          ) : (
+            validTab === "pipeline" && (
+              <>
+                <div className="section-toolbar">
+                  <div>
+                    <Text size="2" weight="bold">
+                      Dependency pipeline
+                    </Text>
+                    <span className="secondary">
+                      {stages.length} observed stages · {current.length} jobs
+                    </span>
+                  </div>
+                  <div className="legend">
+                    <Status state="running" compact />
+                    Running
+                    <Status state="success" compact />
+                    Succeeded
+                    <Status state="planned" compact />
+                    Planned
+                  </div>
+                </div>
+                {current.length ? (
+                  <Pipeline
+                    stages={stages}
+                    selected={selected?.key}
+                    select={choose}
+                    now={now}
+                  />
+                ) : (
+                  <Empty title="Waiting for the build plan">
+                    The planner will announce matrix jobs here. Dependency edges
+                    come from the submitted execution plan.
+                  </Empty>
+                )}
+                <div className="pipeline-footnote">
+                  <Icon name="branch" size={13} />
+                  <span>
+                    Stages follow declared dependencies. New jobs appear as the
+                    plan arrives; an empty stage is not a successful stage.
+                  </span>
+                </div>
+              </>
+            )
+          )}
+          {validTab === "jobs" && (
+            <Jobs
+              jobs={jobs}
+              selected={selected?.key}
+              select={choose}
+              run={run}
+              now={now}
+            />
+          )}
+          {validTab === "workflow" && (
             <WorkflowSteps
               github={github}
               jobs={githubJobs}
@@ -1096,120 +1135,60 @@ function RunView({ payload, now, route, navigate, paused }) {
               select={choose}
               now={now}
             />
-          </>
-        ) : (
-          validTab === "pipeline" && (
+          )}
+          {validTab === "diagnostics" && (
             <>
-              <div className="section-toolbar">
-                <div>
-                  <Text size="sm" weight="bold">
-                    Dependency pipeline
-                  </Text>
-                  <span className="secondary">
-                    {stages.length} observed stages · {current.length} jobs
+              {githubFailures.length > 0 && (
+                <div className="notice danger">
+                  <Icon name="alert" />
+                  <span>
+                    {githubFailures.length} GitHub job
+                    {githubFailures.length === 1 ? "" : "s"} failed, including
+                    steps outside the observed build commands.
                   </span>
+                  <Button
+                    size="1"
+                    onClick={() => navigate({ tab: "workflow" })}
+                  >
+                    Inspect workflow steps
+                  </Button>
                 </div>
-                <div className="legend">
-                  <Status state="running" compact />
-                  Running
-                  <Status state="success" compact />
-                  Succeeded
-                  <Status state="planned" compact />
-                  Planned
-                </div>
-              </div>
-              {current.length ? (
-                <Pipeline
-                  stages={stages}
-                  selected={selected?.key}
-                  select={choose}
-                  now={now}
-                />
-              ) : (
-                <Empty title="Waiting for the build plan">
-                  The planner will announce matrix jobs here. Dependency edges
-                  come from the submitted execution plan.
-                </Empty>
               )}
-              <div className="pipeline-footnote">
-                <Icon name="branch" size={13} />
-                <span>
-                  Stages follow declared dependencies. New jobs appear as the
-                  plan arrives; an empty stage is not a successful stage.
-                </span>
-              </div>
+              <Diagnostics
+                diagnostics={diagnostics}
+                attention={attention}
+                select={choose}
+                now={now}
+              />
             </>
-          )
-        )}
-        {validTab === "jobs" && (
-          <Jobs
-            jobs={jobs}
-            selected={selected?.key}
-            select={choose}
-            run={run}
-            now={now}
-          />
-        )}
-        {validTab === "workflow" && (
-          <WorkflowSteps
-            github={github}
-            jobs={githubJobs}
-            invocations={jobs}
-            select={choose}
-            now={now}
-          />
-        )}
-        {validTab === "diagnostics" && (
-          <>
-            {githubFailures.length > 0 && (
-              <div className="notice danger">
-                <Icon name="alert" />
-                <span>
-                  {githubFailures.length} GitHub job
-                  {githubFailures.length === 1 ? "" : "s"} failed, including
-                  steps outside the observed build commands.
-                </span>
-                <Button
-                  label="Inspect workflow steps"
-                  size="xs"
-                  onClick={() => navigate({ tab: "workflow" })}
-                />
-              </div>
-            )}
-            <Diagnostics
-              diagnostics={diagnostics}
-              attention={attention}
-              select={choose}
+          )}
+          {(selected || validTab === "activity") && activeJob && (
+            <JobDetail
+              key={activeJob.key}
+              job={activeJob}
+              jobs={jobs}
+              run={run}
+              activities={activities}
               now={now}
+              select={choose}
+              close={() =>
+                navigate({
+                  jobKey: null,
+                  tab: validTab === "activity" ? "pipeline" : validTab,
+                })
+              }
+              paused={paused}
             />
-          </>
-        )}
-        {(selected || validTab === "activity") && activeJob && (
-          <JobDetail
-            key={activeJob.key}
-            job={activeJob}
-            jobs={jobs}
-            run={run}
-            activities={activities}
-            now={now}
-            select={choose}
-            close={() =>
-              navigate({
-                jobKey: null,
-                tab: validTab === "activity" ? "pipeline" : validTab,
-              })
-            }
-            paused={paused}
-          />
-        )}
-        {validTab === "activity" && !activeJob && (
-          <Empty title="No package activity yet">
-            Select a job once its invocation is registered. Cached results and
-            activities without timing evidence remain separate from measured
-            intervals.
-          </Empty>
-        )}
-      </section>
+          )}
+          {validTab === "activity" && !activeJob && (
+            <Empty title="No package activity yet">
+              Select a job once its invocation is registered. Cached results and
+              activities without timing evidence remain separate from measured
+              intervals.
+            </Empty>
+          )}
+        </Tabs.Content>
+      </Tabs.Root>
     </>
   );
 }
@@ -1321,15 +1300,13 @@ function Jobs({ jobs, selected, select, run, now }) {
   return (
     <div className="jobs-panel">
       <div className="section-toolbar">
-        <InputSearch
+        <SearchField
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="Find jobs or matrix dimensions…"
-          size="sm"
-          ariaAttrs={{ "aria-label": "Search jobs" }}
-          isFullWidth
+          label="Search jobs"
         />
-        <Select
+        <Choice
           value={status}
           onChange={setStatus}
           options={[
@@ -1341,8 +1318,7 @@ function Jobs({ jobs, selected, select, run, now }) {
               label: STATUS_LABEL[state] || state,
             })),
           ]}
-          size="sm"
-          ariaLabel="Filter job status"
+          label="Filter job status"
         />
       </div>
       <div className="jobs-table" role="table" aria-label="Job attempts">
@@ -1475,7 +1451,7 @@ function WorkflowSteps({ github, jobs, invocations, select, now }) {
     <div className="workflow-jobs">
       <div className="section-toolbar">
         <div>
-          <Text size="sm" weight="bold">
+          <Text size="2" weight="bold">
             GitHub runner evidence
           </Text>
           <span className="secondary">
@@ -1534,10 +1510,8 @@ function WorkflowSteps({ github, jobs, invocations, select, now }) {
                       : "No matching build invocation. Runner steps remain visible."}
                   </span>
                   {invocation && (
-                    <Button
+                    <ToolButton
                       label="Inspect build activity"
-                      size="xs"
-                      isBorderless
                       onClick={() => select(invocation)}
                     />
                   )}
@@ -1622,15 +1596,14 @@ function JobDetail({ job, jobs, run, activities, now, select, close, paused }) {
         </div>
         <div className="job-detail-actions">
           {attempts.length > 1 && (
-            <Select
+            <Choice
               value={job.key}
               onChange={(key) => select(jobs.find((item) => item.key === key))}
               options={attempts.map((item) => ({
                 value: item.key,
                 label: `Attempt ${item.attemptId} · ${STATUS_LABEL[statusOf(item)] || statusOf(item)}`,
               }))}
-              size="sm"
-              ariaLabel="Invocation attempt"
+              label="Invocation attempt"
             />
           )}
           {safeUrl(job.url || run.url) && (
@@ -1810,59 +1783,53 @@ function ActivityExplorer({ job, run, activities, now, paused }) {
           )}
         </div>
         <div className="activity-tabs">
-          <Button
+          <ToolButton
             label="Waterfall"
-            size="xs"
-            isActive={view.tab === "waterfall"}
-            isBorderless
+            active={view.tab === "waterfall"}
             onClick={() => patch({ tab: "waterfall" })}
           />
-          <Button
+          <ToolButton
             label="Activity table"
-            size="xs"
-            isActive={view.tab === "table"}
-            isBorderless
+            active={view.tab === "table"}
             onClick={() => patch({ tab: "table" })}
           />
         </div>
       </div>
       <div className="activity-query">
-        <Button
+        <ToolButton
           label={facets ? "Hide filters" : "Filters"}
-          size="sm"
-          isActive={facets}
+          size="2"
+          active={facets}
           onClick={() => setFacets(!facets)}
         />
-        <InputSearch
+        <SearchField
           value={view.search}
           onChange={(event) => patch({ search: event.target.value })}
           placeholder="Search activity… kind:build duration:>30s"
-          size="sm"
-          isFullWidth
-          isMonospace
-          ariaAttrs={{ "aria-label": "Search package activity" }}
-          validationMessage={query.error || undefined}
+          className="query-field"
+          label="Search package activity"
+          aria-invalid={Boolean(query.error)}
         />
-        <Select
-          value={view.sort}
-          onChange={(sort) => patch({ sort })}
-          options={[
-            { value: "start", label: "Start time" },
-            { value: "duration", label: "Duration" },
-            { value: "name", label: "Name" },
-          ]}
-          size="sm"
-          ariaLabel="Activity ordering"
-        />
+        {view.tab === "waterfall" && (
+          <Choice
+            value={view.sort}
+            onChange={(sort) => patch({ sort })}
+            options={[
+              { value: "start", label: "Start time" },
+              { value: "duration", label: "Duration" },
+              { value: "name", label: "Name" },
+            ]}
+            label="Activity ordering"
+          />
+        )}
       </div>
       {(query.terms.length > 0 || query.error) && (
         <div className="query-chips">
           {query.terms.map((term, index) => (
-            <Button
+            <ToolButton
               key={`${term.raw}:${index}`}
               label={`${term.raw} ×`}
-              size="xs"
-              isSoft
+              variant="soft"
               onClick={() =>
                 patch({ search: Query.removeTerm(view.search, index) })
               }
@@ -1884,11 +1851,14 @@ function ActivityExplorer({ job, run, activities, now, paused }) {
               .filter(([kind]) => allRows.some((row) => row.kind === kind))
               .map(([kind, label]) => (
                 <div className="facet-option" key={kind}>
-                  <Checkbox
-                    label={label}
-                    isChecked={view.kinds.has(kind)}
-                    onChange={() => changeKind(kind)}
-                  />
+                  <label>
+                    <Checkbox
+                      size="1"
+                      checked={view.kinds.has(kind)}
+                      onCheckedChange={() => changeKind(kind)}
+                    />
+                    {label}
+                  </label>
                   <span>
                     {allRows.filter((row) => row.kind === kind).length}
                   </span>
@@ -1907,10 +1877,8 @@ function ActivityExplorer({ job, run, activities, now, paused }) {
               <code>-kind:download</code>
             </p>
             <p>Combine terms with spaces. Quote values containing spaces.</p>
-            <Button
+            <ToolButton
               label="Reset filters"
-              size="xs"
-              isBorderless
               onClick={() =>
                 patch({ search: "", kinds: new Set(Object.keys(KINDS)) })
               }
@@ -1946,7 +1914,7 @@ function ActivityExplorer({ job, run, activities, now, paused }) {
                     ))}
                 </div>
                 <div>
-                  <Button
+                  <ToolButton
                     label={
                       view.follow
                         ? live
@@ -1954,31 +1922,23 @@ function ActivityExplorer({ job, run, activities, now, paused }) {
                           : "Fit run"
                         : "Follow run"
                     }
-                    size="xs"
-                    isActive={view.follow}
-                    isBorderless
+                    active={view.follow}
                     onClick={() => patch({ follow: true })}
                   />
-                  <Button
+                  <ToolButton
                     label="−"
-                    ariaLabel="Zoom out"
-                    size="xs"
-                    isBorderless
+                    aria-label="Zoom out"
                     onClick={() => zoom(1.5)}
                   />
-                  <Button
+                  <ToolButton
                     label="+"
-                    ariaLabel="Zoom in"
-                    size="xs"
-                    isBorderless
+                    aria-label="Zoom in"
                     onClick={() => zoom(1 / 1.5)}
                   />
-                  <Button
+                  <ToolButton
                     label={
                       view.density === "compact" ? "Comfortable" : "Compact"
                     }
-                    size="xs"
-                    isBorderless
                     onClick={() =>
                       patch({
                         density:
@@ -2021,24 +1981,15 @@ function ActivityExplorer({ job, run, activities, now, paused }) {
                       : "The invocation has no measured Nix activity yet. Build, substitution, import, and publication intervals appear as they are reported."}
                 </Empty>
               )}
-              <div className="waterfall-help">
-                <span>
-                  Drag to zoom · Shift + drag to pan · ⌘ / Ctrl + wheel to zoom
-                  · Double-click to fit
-                </span>
-                <span>
-                  <kbd>↑</kbd>
-                  <kbd>↓</kbd> select <kbd>F</kbd> focus <kbd>0</kbd> fit
-                </span>
-              </div>
               {model.untimed.length > 0 && (
                 <div className="untimed-strip">
-                  {model.untimed.length} activities lack complete timing
-                  evidence.
-                  <Button
+                  {model.untimed.length}{" "}
+                  {model.untimed.length === 1
+                    ? "activity lacks"
+                    : "activities lack"}{" "}
+                  complete timing evidence.
+                  <ToolButton
                     label="Show in table"
-                    size="xs"
-                    isBorderless
                     onClick={() => patch({ tab: "table" })}
                   />
                 </div>
@@ -2065,80 +2016,6 @@ function ActivityExplorer({ job, run, activities, now, paused }) {
   );
 }
 
-function ActivityTable({ rows, select }) {
-  const data = useMemo(
-    () => rows.map((row) => ({ ...row, recordedDuration: row.seconds })),
-    [rows],
-  );
-  const columns = useMemo(
-    () => [
-      {
-        id: "name",
-        Header: "Activity / package",
-        accessor: "name",
-        width: 340,
-        Cell: ({ row }) => (
-          <div className="table-activity-name">
-            <strong>{row.original.name}</strong>
-            {row.original.drvPath && <code>{row.original.drvPath}</code>}
-          </div>
-        ),
-      },
-      {
-        id: "kind",
-        Header: "Type",
-        accessor: "kind",
-        width: 110,
-        Cell: ({ value }) => KINDS[value] || value,
-      },
-      {
-        id: "status",
-        Header: "Status",
-        accessor: "state",
-        width: 130,
-        Cell: ({ value }) => <Status state={statusOf({ status: value })} />,
-      },
-      {
-        id: "duration",
-        Header: "Observed duration",
-        accessor: "recordedDuration",
-        width: 150,
-        Cell: ({ value }) => <code>{duration(value)}</code>,
-      },
-      {
-        id: "phase",
-        Header: "Phase",
-        accessor: "phase",
-        width: 150,
-        Cell: ({ value }) => value || "—",
-      },
-    ],
-    [],
-  );
-  const options = useMemo(
-    () => ({
-      getRowId: (row) => row.id,
-      pagination: { pageSize: 30 },
-      sorting: { isEnabled: true },
-      rowActions: {
-        isEnabled: true,
-        getOptions: ({ original }) => ({
-          onClick: () => select(original.nodeId, original.id),
-          "aria-label": `Inspect ${original.name}`,
-        }),
-      },
-    }),
-    [select],
-  );
-  return data.length ? (
-    <div className="activity-table">
-      <Table data={data} columns={columns} options={options} />
-    </div>
-  ) : (
-    <p className="inline-empty">No activities match this query.</p>
-  );
-}
-
 function ActivityDetail({ row, job, close, focus }) {
   return (
     <section
@@ -2154,12 +2031,7 @@ function ActivityDetail({ row, job, close, focus }) {
         <Status state={statusOf({ status: row.state })} />
         <div className="inspector-actions">
           {row.start !== null && row.end !== null && (
-            <Button
-              label="Focus interval"
-              size="xs"
-              isBorderless
-              onClick={focus}
-            />
+            <ToolButton label="Focus interval" onClick={focus} />
           )}
           <button
             className="icon-button"

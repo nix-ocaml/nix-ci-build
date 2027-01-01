@@ -370,6 +370,40 @@ test(
       await page
         .getByText("No activities match this query.", { exact: true })
         .waitFor();
+      // A live refresh can add enough matching rows for another page.
+      for (let i = 0; i < 31; i++) {
+        const id = "test-pkg-" + String(i).padStart(2, "0");
+        activities.push({ ...activities[1], name: id, id });
+      }
+      revision++;
+      for (const stream of streams)
+        stream.write(
+          `event: invalidate\ndata: ${JSON.stringify({ revision, runId })}\n\n`,
+        );
+      await page
+        .getByRole("textbox", { name: "Search package activity" })
+        .fill("test-pkg");
+      const table = page.locator(".activity-table");
+      await table.getByText("Page 1 of 2").waitFor();
+      const header = table.getByRole("columnheader", {
+        name: "Activity / package",
+      });
+      await header.getByRole("button").click();
+      assert.equal(await header.getAttribute("aria-sort"), "ascending");
+      assert.equal(await table.locator("tbody tr").count(), 30);
+      await table.getByRole("button", { name: "Next", exact: true }).click();
+      await table.getByText("Page 2 of 2").waitFor();
+      assert.equal(await table.locator("tbody tr").count(), 1);
+      await table.getByRole("button", { name: "test-pkg-30" }).waitFor();
+      await header.getByRole("button").click();
+      assert.equal(await header.getAttribute("aria-sort"), "descending");
+      await table.getByText("Page 1 of 2").waitFor();
+      await table.getByRole("button", { name: "test-pkg-30" }).press("Enter");
+      await page
+        .locator(".activity-inspector")
+        .getByText("test-pkg-30")
+        .first()
+        .waitFor();
       await page.getByRole("tab", { name: /Workflow steps/i }).click();
       await page.getByText("Upload artifact", { exact: true }).waitFor();
       assert.ok(
@@ -378,12 +412,9 @@ test(
         ),
       );
       await page.getByRole("button", { name: "Dark", exact: true }).click();
-      assert.ok(
-        (await page.locator("body").getAttribute("class")).includes(
-          "dark-mode",
-        ),
-      );
+      await page.locator(".radix-themes.dark").first().waitFor();
       await page.getByRole("button", { name: "Light", exact: true }).click();
+      await page.locator(".radix-themes.light").first().waitFor();
       await page.getByRole("tab", { name: /Pipeline/i }).click();
       await page
         .getByRole("button", { name: "Waterfall", exact: true })
@@ -398,6 +429,16 @@ test(
       for (const width of [390, 320]) {
         await page.setViewportSize({ width, height: 900 });
         await page.waitForTimeout(80);
+        const buttons = await page
+          .locator(".header-actions button:visible")
+          .evaluateAll((items) =>
+            items.map((item) => item.getBoundingClientRect().toJSON()),
+          );
+        for (let i = 1; i < buttons.length; i++)
+          assert.ok(
+            buttons[i - 1].right <= buttons[i].left,
+            "header buttons overlap",
+          );
         const dimensions = await page.evaluate(() => ({
           width: innerWidth,
           scroll: document.documentElement.scrollWidth,

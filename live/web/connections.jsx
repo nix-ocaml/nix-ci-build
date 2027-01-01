@@ -1,18 +1,12 @@
 import React, { useState } from "react";
-import { Text } from "@datadog/druids/typography/Text";
-import { Button as DruidsButton } from "@datadog/druids/form/Button";
-import { InputSearch } from "@datadog/druids/form/InputSearch";
-import { Select } from "@datadog/druids/form/Select";
+import { Button, Heading } from "@radix-ui/themes";
+import { Choice, SearchField, ToolButton } from "./controls.jsx";
 import {
   avatarUrl,
   repositoriesFor,
   safeNavigation,
   workspaceKey,
 } from "./workspaces.js";
-
-function Button(props) {
-  return <DruidsButton isTitleCased={false} {...props} />;
-}
 
 export function Avatar({ account, size = "sm" }) {
   const [failed, setFailed] = useState(false);
@@ -75,10 +69,9 @@ export function SessionScreen({
         <div className="session-wordmark">
           <span className="session-brand">◇</span>Build Observatory
         </div>
-        <Button
+        <ToolButton
           label={theme === "light" ? "Dark theme" : "Light theme"}
-          size="sm"
-          isBorderless
+          size="2"
           onClick={toggleTheme}
         />
       </header>
@@ -128,29 +121,31 @@ export function SessionScreen({
               <span className="sign-in-symbol">
                 <GithubMark />
               </span>
-              <Text as="h2" size="lg" weight="bold">
+              <Heading as="h2" size="4" weight="bold">
                 Opening your workspace
-              </Text>
+              </Heading>
               <p>Checking your session…</p>
               <div className="loading-bar" />
             </>
           ) : error ? (
             <>
               <span className="sign-in-symbol">!</span>
-              <Text as="h2" size="lg" weight="bold">
+              <Heading as="h2" size="4" weight="bold">
                 Unable to connect
-              </Text>
+              </Heading>
               <p>{error}</p>
-              <Button label="Try again" size="md" onClick={retry} />
+              <Button size="3" onClick={retry}>
+                Try again
+              </Button>
             </>
           ) : (
             <>
               <span className="sign-in-symbol">
                 <GithubMark />
               </span>
-              <Text as="h2" size="lg" weight="bold">
+              <Heading as="h2" size="4" weight="bold">
                 Welcome to your build workspace
-              </Text>
+              </Heading>
               <p>
                 {expired
                   ? "Your session has expired. Sign in again to continue where you left off."
@@ -209,13 +204,11 @@ export function WorkspaceSwitcher({
           </div>
           <div className="workspace-selection">
             <Avatar account={selected?.account || session.user} />
-            <Select
+            <Choice
               options={options}
               value={workspace}
               onChange={changeWorkspace}
-              ariaLabel="Workspace"
-              isFullWidth
-              size="sm"
+              label="Workspace"
             />
           </div>
         </>
@@ -224,7 +217,7 @@ export function WorkspaceSwitcher({
         <span>
           Repository <b>{repositories.length}</b>
         </span>
-        <Select
+        <Choice
           options={[
             {
               value: "all",
@@ -237,9 +230,7 @@ export function WorkspaceSwitcher({
           ]}
           value={repository}
           onChange={changeRepository}
-          ariaLabel="Repository"
-          isFullWidth
-          size="sm"
+          label="Repository"
         />
       </div>
     </div>
@@ -278,18 +269,20 @@ export function ConnectionsPanel({
         </div>
         <div className="connections-actions">
           <Button
-            label={refreshing ? "Refreshing…" : "Refresh connections"}
-            size="sm"
-            isDisabled={refreshing}
+            size="2"
+            variant="surface"
+            color="gray"
+            disabled={refreshing}
             onClick={refresh}
-          />
+          >
+            {refreshing ? "Refreshing…" : "Refresh connections"}
+          </Button>
           {installUrl && (
-            <Button
-              label="Connect a workspace"
-              href={installUrl}
-              isExternal
-              size="sm"
-            />
+            <Button size="2" asChild>
+              <a href={installUrl} target="_blank" rel="noreferrer">
+                Connect a workspace
+              </a>
+            </Button>
           )}
         </div>
       </header>
@@ -319,13 +312,11 @@ export function ConnectionsPanel({
       {connections.length ? (
         <>
           <div className="connections-search">
-            <InputSearch
+            <SearchField
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Find a workspace or repository…"
-              isFullWidth
-              size="sm"
-              ariaAttrs={{ "aria-label": "Search connections" }}
+              label="Search connections"
             />
             <span>Repository access is managed on GitHub.</span>
           </div>
@@ -359,12 +350,11 @@ export function ConnectionsPanel({
             repositories whose builds you want to follow.
           </p>
           {installUrl ? (
-            <Button
-              label="Choose repositories on GitHub"
-              href={installUrl}
-              isExternal
-              size="md"
-            />
+            <Button size="2" asChild>
+              <a href={installUrl} target="_blank" rel="noreferrer">
+                Choose repositories on GitHub
+              </a>
+            </Button>
           ) : (
             <p className="connection-unavailable">
               New connections are not available right now. Refresh to check for
@@ -458,10 +448,11 @@ function ConnectionCard({ connection, query, openWorkspace, installUrl }) {
       )}
       <footer>
         <Button
-          label="View builds"
-          size="sm"
+          size="2"
           onClick={() => openWorkspace(workspaceKey(connection), "all")}
-        />
+        >
+          View builds
+        </Button>
         {installUrl && (
           <a href={installUrl} target="_blank" rel="noreferrer">
             Manage access ↗
