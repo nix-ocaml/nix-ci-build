@@ -94,12 +94,15 @@ export async function runWrapped({ command, args = [], cwd = process.cwd(), env 
   const started = performance.now();
   const directory = commandReportDirectory(args, reportDir, cwd);
   const spoolDirectory = resolve(cwd, spoolDir || join(directory, 'telemetry', invocationId));
-  const builderEnv = { ...env, NIX_CI_BUILD_ATTEMPT_ID: invocationId };
   let event = {};
   try { event = await readGitHubEvent(env); }
   catch { warning('GitHub event metadata is unavailable; the builder will continue.'); }
   const registration = await makeRegistration({ env, event, matrix, args, cwd, invocationId, name, system, runId, jobId, repository, now: startedAtMs });
-  builderEnv.NIX_CI_BUILD_RUN_ID = `github:${registration.run.repository}:${registration.run.runId}:${registration.run.runAttempt}`;
+  // The workflow groups partial retries under one run. The collector has
+  // its own per-attempt run key and per-invocation stream ID.
+  const builderEnv = { ...env };
+  builderEnv.NIX_CI_BUILD_RUN_ID ||= `github:${registration.run.repository}:${registration.run.runId}:${registration.run.runAttempt}`;
+  builderEnv.NIX_CI_BUILD_ATTEMPT_ID ||= invocationId;
   builderEnv.NIX_CI_BUILD_WORKER_ID = env.RUNNER_NAME || `worker-${process.pid}`;
   await mkdir(directory, { recursive: true });
   let spool, uploader, watcher, heartbeat;

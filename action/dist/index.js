@@ -25581,7 +25581,6 @@ async function runWrapped({
   const started = performance.now();
   const directory = commandReportDirectory(args, reportDir, cwd);
   const spoolDirectory = resolve2(cwd, spoolDir || join3(directory, "telemetry", invocationId));
-  const builderEnv = { ...env, NIX_CI_BUILD_ATTEMPT_ID: invocationId };
   let event = {};
   try {
     event = await readGitHubEvent(env);
@@ -25589,7 +25588,9 @@ async function runWrapped({
     warning("GitHub event metadata is unavailable; the builder will continue.");
   }
   const registration = await makeRegistration({ env, event, matrix, args, cwd, invocationId, name, system, runId, jobId, repository, now: startedAtMs });
-  builderEnv.NIX_CI_BUILD_RUN_ID = `github:${registration.run.repository}:${registration.run.runId}:${registration.run.runAttempt}`;
+  const builderEnv = { ...env };
+  builderEnv.NIX_CI_BUILD_RUN_ID ||= `github:${registration.run.repository}:${registration.run.runId}:${registration.run.runAttempt}`;
+  builderEnv.NIX_CI_BUILD_ATTEMPT_ID ||= invocationId;
   builderEnv.NIX_CI_BUILD_WORKER_ID = env.RUNNER_NAME || `worker-${process.pid}`;
   await mkdir2(directory, { recursive: true });
   let spool, uploader, watcher, heartbeat;

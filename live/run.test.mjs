@@ -69,6 +69,28 @@ test('disabled telemetry is transparent and GitHub planner outputs still reach t
   assert.equal(result.spoolDirectory, undefined);
 });
 
+test('partial reruns keep the workflow builder IDs separate from telemetry invocations', async t => {
+  const path = await directory(t);
+  const runId = 'github:nix-ocaml/nix-overlays:42';
+  for (const attempt of ['1', '2']) {
+    const result = await runWrapped({
+      cwd: path, command: process.execPath, args: ['-e', `
+        const { NIX_CI_BUILD_RUN_ID, NIX_CI_BUILD_ATTEMPT_ID } = process.env;
+        require('node:fs').writeFileSync('ids.json', JSON.stringify([NIX_CI_BUILD_RUN_ID, NIX_CI_BUILD_ATTEMPT_ID]));
+      `],
+      env: { ...env, GITHUB_REPOSITORY: 'nix-ocaml/nix-overlays', GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: attempt,
+        NIX_CI_BUILD_RUN_ID: runId, NIX_CI_BUILD_ATTEMPT_ID: attempt },
+      endpoint: 'http://127.0.0.1:1', finalFlushMs: 0, stdio: 'ignore', logger() {}, warning() {},
+    });
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(JSON.parse(await readFile(join(path, 'ids.json'), 'utf8')), [runId, attempt]);
+    const { registration } = await DurableSpool.open(result.spoolDirectory);
+    assert.equal(registration.run.runAttempt, Number(attempt));
+    assert.equal(registration.invocationId, result.invocationId);
+    assert.notEqual(registration.invocationId, attempt);
+  }
+});
+
 test('the final GitHub summary retains the report URL after the builder replaces its summary', async t => {
   const path = await directory(t);
   const summary = join(path, 'summary.md');
