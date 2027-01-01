@@ -67,8 +67,20 @@ export function normalizeManifest(manifest, { source = 'execution-plan.json', no
     matrix: { group: text(group.id), system: text(group.system) },
   }));
   const definitions = Object.entries(manifest.graph).map(([path, node]) => derivation(node, path, attributes.get(path)));
+  const cached = new Set(manifest.cachedPaths || []);
+  const roots = new Map();
+  for (const request of manifest.plan.requests || []) {
+    for (const root of request.roots || []) {
+      const outputs = manifest.graph[root.drvPath]?.outputs || {};
+      const paths = roots.get(root.drvPath) || new Set();
+      for (const name of root.outputs || []) paths.add(outputs[name]);
+      roots.set(root.drvPath, paths);
+    }
+  }
+  const hits = [...roots.values()].filter(paths => paths.size && [...paths].every(p => cached.has(p))).length;
   const base = { occurredAtMs: now, entityId: planId, labels: { sourceStream: source, planId } };
   return [
+    ...(roots.size ? [{ ...base, kind: 'plan_summary', current: hits, total: roots.size }] : []),
     ...chunks(matrixJobs).map(matrixJobs => ({ ...base, kind: 'matrix_plan', matrixJobs })),
     ...chunks(definitions).map(derivations => ({ ...base, kind: 'plan', derivations })),
   ];

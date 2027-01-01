@@ -90,3 +90,16 @@ test('same-inode truncation and rapid regrowth cannot hide the next ordinary bui
   assert.deepEqual(received.map(event => event.kind), ['evaluated', 'job']);
   assert.equal(received[1].status, 'failed');
 });
+
+test('a warm plan reports unique cached roots even when there are no workers', () => {
+  const root = { drvPath: '/nix/store/one.drv', outputs: ['out', 'dev'] };
+  const manifest = {
+    cachedPaths: ['one', 'one-dev'], graph: { [root.drvPath]: { outputs: { out: 'one', dev: 'one-dev' } } },
+    plan: { requests: [{ roots: [root] }, { roots: [root] }], groups: [] },
+  };
+  const counts = () => normalizeManifest(manifest).find(event => event.kind === 'plan_summary');
+  assert.equal(counts().current, 1);
+  assert.equal(counts().total, 1);
+  manifest.cachedPaths.pop();
+  assert.equal(counts().current, 0);
+});

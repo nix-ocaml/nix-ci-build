@@ -91,6 +91,18 @@ test('partial reruns keep the workflow builder IDs separate from telemetry invoc
   }
 });
 
+test('a workflow can isolate its child from telemetry and actions credentials', async t => {
+  const path = await directory(t);
+  const result = await runWrapped({
+    cwd: path, env: { ...env, NIX_CACHE_SIGNING_KEY: 'hidden' },
+    commandEnv: { ...env, SENTINEL: 'ok', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'secret', ACTIONS_ID_TOKEN_REQUEST_URL: 'secret' },
+    command: process.execPath,
+    args: ['-e', `const e = process.env;
+      if (e.SENTINEL !== 'ok' || e.NIX_CACHE_SIGNING_KEY || e.ACTIONS_ID_TOKEN_REQUEST_TOKEN || e.ACTIONS_ID_TOKEN_REQUEST_URL) process.exit(1);`],
+  });
+  assert.equal(result.exitCode, 0);
+});
+
 test('the final GitHub summary retains the report URL after the builder replaces its summary', async t => {
   const path = await directory(t);
   const summary = join(path, 'summary.md');

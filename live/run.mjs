@@ -83,7 +83,7 @@ export function signalExitCode(signal) {
 
 // Network work runs concurrently in a separate promise, with a disk queue
 // between it and the builder. A collector outage never owns the child process.
-export async function runWrapped({ command, args = [], cwd = process.cwd(), env = process.env, endpoint = '', reportUrl = '',
+export async function runWrapped({ command, args = [], cwd = process.cwd(), env = process.env, commandEnv = env, endpoint = '', reportUrl = '',
   reportDir = 'report', spoolDir, matrix = {}, name, system, token, audience = 'nix-ci-build',
   runId, jobId, repository, invocationId = randomUUID(), finalFlushMs = 5000, heartbeatMs = 5000,
   cancelGraceMs = 7000, logger = console.log, warning = console.warn, stdio = 'inherit',
@@ -100,7 +100,9 @@ export async function runWrapped({ command, args = [], cwd = process.cwd(), env 
   const registration = await makeRegistration({ env, event, matrix, args, cwd, invocationId, name, system, runId, jobId, repository, now: startedAtMs });
   // The workflow groups partial retries under one run. The collector has
   // its own per-attempt run key and per-invocation stream ID.
-  const builderEnv = { ...env };
+  const builderEnv = { ...commandEnv };
+  delete builderEnv.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  delete builderEnv.ACTIONS_ID_TOKEN_REQUEST_URL;
   builderEnv.NIX_CI_BUILD_RUN_ID ||= `github:${registration.run.repository}:${registration.run.runId}:${registration.run.runAttempt}`;
   builderEnv.NIX_CI_BUILD_ATTEMPT_ID ||= invocationId;
   builderEnv.NIX_CI_BUILD_WORKER_ID = env.RUNNER_NAME || `worker-${process.pid}`;
@@ -158,7 +160,9 @@ export async function runWrapped({ command, args = [], cwd = process.cwd(), env 
           }
         },
       }).start();
-      const extraDirectory = argumentValue(args, '--execute-plan') || argumentValue(args, '--run-plan') || argumentValue(args, '--aggregate-plan');
+      // The planner sends the graph once. Individual workers only need the
+      // plan identity and group dependencies from their registration.
+      const extraDirectory = argumentValue(args, '--run-plan') || argumentValue(args, '--aggregate-plan');
       watcher = new ReportWatcher({ directories: [directory, ...(extraDirectory ? [resolve(cwd, extraDirectory)] : [])], emit,
         onWarning: message => { telemetryError = true; warn(message); } });
       await watcher.initialize();
