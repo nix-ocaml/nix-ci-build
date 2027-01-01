@@ -42,15 +42,12 @@ export default function TimelineOverview({
   const update = useRef(setWindow);
   update.current = setWindow;
   const [plotWidth, setPlotWidth] = useState(800);
-  const [dragging, setDragging] = useState(false);
   const [inspection, inspect] = useState(null);
   const start = model.start;
   const end = model.end;
   const extent = Math.max(0, end - start);
   const minimum = Math.min(extent, minimumSpan(start, end));
   const [from, to] = clampWindow(view.from, view.to, start, end);
-  const current = useRef([from, to]);
-  current.current = [from, to];
   const span = to - from;
   const full = !extent || span >= extent - minimum / 2;
   const percent = (time) => (extent ? ((time - start) / extent) * 100 : 0);
@@ -117,7 +114,6 @@ export default function TimelineOverview({
     inspect(null);
     gesture.current = null;
     cancelFrame();
-    setDragging(false);
     if (active) update.current(...active.original);
   }
   useEffect(() => {
@@ -145,37 +141,31 @@ export default function TimelineOverview({
     return start + fractionAt(clientX, rect) * extent;
   }
   function gestureWindow(active, clientX) {
-    const time = timeAt(clientX, active.rect);
+    if (!active.edge)
+      return clampWindow(
+        active.anchor,
+        timeAt(clientX, active.rect),
+        start,
+        end,
+        minimum,
+      );
     const [a, b] = active.original;
     const delta = ((clientX - active.x) / active.rect.width) * extent;
-    if (active.mode === "start")
-      return [clamp(a + delta, start, b - minimum), b];
-    if (active.mode === "end") return [a, clamp(b + delta, a + minimum, end)];
-    if (active.mode === "pan") return panWindow(a, b, delta, start, end);
-    return clampWindow(active.anchor, time, start, end, minimum);
+    return active.edge === "start"
+      ? [clamp(a + delta, start, b - minimum), b]
+      : [a, clamp(b + delta, a + minimum, end)];
   }
   function pointerDown(event) {
     if (event.button !== 0 || !extent || gesture.current) return;
     inspect(null);
     const rect = plot.current.getBoundingClientRect();
-    const anchor = timeAt(event.clientX, rect);
-    const edge = event.target.closest("[data-overview-edge]")?.dataset
-      .overviewEdge;
-    const inside = anchor >= from && anchor <= to;
-    const mode =
-      edge ||
-      (event.shiftKey || (inside && full)
-        ? "select"
-        : inside
-          ? "pan"
-          : "outside");
     gesture.current = {
       pointerId: event.pointerId,
       x: event.clientX,
       rect,
-      anchor,
-      mode,
-      original: [...current.current],
+      anchor: timeAt(event.clientX, rect),
+      edge: event.target.closest("[data-overview-edge]")?.dataset.overviewEdge,
+      original: [from, to],
       moved: false,
     };
     // Native pointer focus keeps the keyboard focus ring off pointer drags.
@@ -196,31 +186,23 @@ export default function TimelineOverview({
     if (active.pointerId !== event.pointerId) return;
     if (!active.moved && Math.abs(event.clientX - active.x) < 4) return;
     active.moved = true;
-    setDragging(true);
-    if (active.mode === "start" || active.mode === "end") inspect(active.mode);
+    if (active.edge) inspect(active.edge);
     queue(gestureWindow(active, event.clientX));
   }
   function pointerUp(event) {
     const active = gesture.current;
     if (!active || active.pointerId !== event.pointerId) return;
+    const [a, b] = active.original;
     const next = active.moved
       ? gestureWindow(active, event.clientX)
-      : active.mode === "outside"
-        ? panWindow(
-            ...active.original,
-            active.anchor - (active.original[0] + active.original[1]) / 2,
-            start,
-            end,
-          )
+      : !active.edge && (active.anchor < a || active.anchor > b)
+        ? panWindow(a, b, active.anchor - (a + b) / 2, start, end)
         : null;
     gesture.current = null;
     cancelFrame();
-    setDragging(false);
     inspect(
       !next && event.pointerType === "touch"
-        ? active.mode === "start" || active.mode === "end"
-          ? active.mode
-          : fractionAt(active.x, active.rect)
+        ? active.edge || fractionAt(active.x, active.rect)
         : null,
     );
     if (next) update.current(...next);
@@ -231,7 +213,6 @@ export default function TimelineOverview({
     inspect(null);
     gesture.current = null;
     cancelFrame();
-    setDragging(false);
     update.current(start, end);
   }
   function keyboard(event, edge) {
@@ -318,7 +299,7 @@ export default function TimelineOverview({
       <div className="overview-range">
         <div
           ref={plot}
-          className={`overview-plot${full ? " is-full" : ""}${dragging ? " is-dragging" : ""}`}
+          className={`overview-plot${full ? " is-full" : ""}`}
           data-testid="overview-plot"
           onFocus={(event) => {
             if (event.target.matches(":focus-visible"))
@@ -441,8 +422,8 @@ export default function TimelineOverview({
         </div>
       )}
       <span className="overview-sr-only" id={gestureHelp}>
-        Drag the window to pan. Drag a handle to adjust its boundary. Shift-drag
-        to select a new range. Click outside the window to recenter it.
+        Drag anywhere on the chart to select a new range. Drag a handle to
+        adjust its boundary. Click outside the window to recenter it.
         Double-click to reset the full run.
       </span>
       <span className="overview-sr-only" id={keyboardHelp}>

@@ -181,7 +181,7 @@ export default function PipelineTime({ payload, now, inspect }) {
         <div className="pt-actions">
           <span>
             {zoom
-              ? "Drag to pan · Double-click to reset"
+              ? "Drag to zoom · Double-click to reset"
               : "Drag to zoom · Select a job for details"}
           </span>
           {zoom && <button onClick={close}>Reset zoom</button>}

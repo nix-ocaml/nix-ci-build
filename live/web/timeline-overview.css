@@ -111,13 +111,7 @@
 .timeline-overview .overview-window {
   position: absolute;
   inset: 0;
-  cursor: grab;
-}
-.timeline-overview .is-full .overview-window {
   cursor: crosshair;
-}
-.timeline-overview .is-dragging .overview-window {
-  cursor: grabbing;
 }
 .timeline-overview .overview-handle {
   position: absolute;

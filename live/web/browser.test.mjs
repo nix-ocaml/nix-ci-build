@@ -308,7 +308,12 @@ test(
       assert.equal(await shadowWidth(axis), 0);
       assert.equal(await read(left), 0);
       const full = await read(right);
+      const plotTop = (await plot.boundingBox()).y;
       await drag(left, 0.2);
+      assert.ok(
+        Math.abs((await plot.boundingBox()).y - plotTop) < 1,
+        "zoom controls should not shift the chart",
+      );
       assert.equal(
         await left.evaluate((el) => el.matches(":focus-visible")),
         false,
@@ -318,17 +323,22 @@ test(
       assert.ok(
         (await read(left)) > full * 0.15 && (await read(right)) < full * 0.65,
       );
-      const span = (await read(right)) - (await read(left));
       await hoverAt(plot, 0.05);
       await tooltip.waitFor();
       assert.equal(await shadowWidth(axis), 0, "outside the zoomed range");
       await hoverAt(plot, 0.4);
       assert.ok((await shadowWidth(axis)) > 0);
-      await drag(window, 0.25);
-      assert.ok((await read(left)) > full * 0.4);
-      assert.ok(
-        Math.abs((await read(right)) - (await read(left)) - span) < 0.01,
+      // Dragging inside the current selection draws a fresh range in either direction.
+      assert.equal(
+        await window.evaluate((el) => getComputedStyle(el).cursor),
+        "crosshair",
       );
+      await drag(window, 0.1);
+      assert.ok(Math.abs((await read(left)) / full - 0.4) < 0.02);
+      assert.ok(Math.abs((await read(right)) / full - 0.5) < 0.02);
+      await drag(window, -0.15);
+      assert.ok(Math.abs((await read(left)) / full - 0.3) < 0.02);
+      assert.ok(Math.abs((await read(right)) / full - 0.45) < 0.02);
       await window.press("Home");
       assert.equal(await read(left), 0);
       await window.dblclick();

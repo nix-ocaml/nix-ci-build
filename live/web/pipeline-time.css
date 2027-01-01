@@ -36,8 +36,8 @@
   font-size: 11px;
 }
 .pt-head .pt-actions {
-  min-height: 20px;
-  width: min(100%, 260px);
+  min-height: 21px;
+  width: min(100%, 280px);
   justify-content: flex-end;
 }
 .pt-actions button {
