@@ -233,6 +233,7 @@ export function useLiveData(
     runId,
     paused,
     controller: null,
+    again: false,
     generation: 0,
     timer: null,
     mounted: true,
@@ -245,13 +246,21 @@ export function useLiveData(
   refs.current.onUnauthorized = onUnauthorized;
   refs.current.onAccess = onAccess;
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async function refresh(background = false) {
     const state = refs.current;
     if (!state.enabled) return;
     if (state.paused) {
       setPending(true);
       return;
     }
+    // An invalidation can arrive faster than a large response. Finish the
+    // current read and collapse a burst into one follow-up. Navigation and
+    // pause still cancel immediately.
+    if (background && state.controller && !state.controller.signal.aborted) {
+      state.again = true;
+      return;
+    }
+    state.again = false;
     state.controller?.abort();
     const controller = new AbortController();
     state.controller = controller;
@@ -311,6 +320,11 @@ export function useLiveData(
       }
       setError(cause.message);
       setLoading(false);
+    } finally {
+      if (state.controller === controller) {
+        state.controller = null;
+        if (state.again && current()) void refresh(true);
+      }
     }
   }, []);
 
@@ -318,15 +332,13 @@ export function useLiveData(
     setPayload(null);
     setLoading(true);
     setError(null);
-    // Navigation is explicit even while an existing view is paused.
-    if (!refs.current.paused) refresh();
-  }, [runId, enabled, refresh]);
+  }, [runId, enabled]);
   useEffect(() => {
     if (paused) {
       refs.current.controller?.abort();
       refs.current.generation++;
     } else refresh();
-  }, [paused, enabled, refresh]);
+  }, [runId, paused, enabled, refresh]);
   useEffect(() => {
     const state = refs.current;
     state.mounted = true;
@@ -347,7 +359,7 @@ export function useLiveData(
       if (!state.timer)
         state.timer = setTimeout(() => {
           state.timer = null;
-          refresh();
+          refresh(true);
         }, 300);
     };
     const source = new EventSource("/api/events");
@@ -370,11 +382,11 @@ export function useLiveData(
     });
     source.addEventListener("error", () => {
       setConnection("reconnecting");
-      refresh();
+      refresh(true);
     });
-    const poll = setInterval(refresh, 15000);
+    const poll = setInterval(() => refresh(true), 15000);
     const visible = () => {
-      if (document.visibilityState === "visible") refresh();
+      if (document.visibilityState === "visible") refresh(true);
     };
     document.addEventListener("visibilitychange", visible);
     return () => {

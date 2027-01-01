@@ -94,9 +94,9 @@ function newJob(invocation) {
 
 // Resolve overlap at read time. A complete live stream wins, and a report
 // can fill a gap without changing the stream when a delayed batch arrives.
-function evidence(store, runId) {
+function evidence(store, runId, summary) {
   const invocations = store.invocations(runId);
-  let events = store.events(runId);
+  let events = store.events(runId, { summary });
   const terminal = new Set(events.filter(e => e.kind === 'invocation_finish' && e.terminal).map(e => e.invocationId));
   const replaced = new Set();
   const recovered = [];
@@ -123,11 +123,11 @@ function evidence(store, runId) {
 }
 
 /** Rebuild projections from committed facts. Clock-based liveness is never a terminal outcome. */
-export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_000 } = {}) {
+export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_000, summary = false } = {}) {
   const metadata = store.run(runId);
   if (!metadata) return null;
   runId = metadata.id;
-  const { invocations, events } = evidence(store, runId);
+  const { invocations, events } = evidence(store, runId, summary);
   let planSummary = null;
   const github = store.github(runId);
   const diagnostics = [];
@@ -472,6 +472,6 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
 
 export function projectRuns(store, options = {}) {
   const now = options.now ?? Date.now();
-  const runs = store.runIds().map(id => projectRun(store, id, { ...options, now }).run);
+  const runs = store.runIds().map(id => projectRun(store, id, { ...options, now, summary: true }).run);
   return { schemaVersion: 1, revision: store.revision, now: now / 1000, runs };
 }

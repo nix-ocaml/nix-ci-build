@@ -8,6 +8,8 @@ import { safeDiagnostic } from './github.mjs';
 const publishDescriptor = ReportingService.Publish || ReportingService.publish;
 const serialize = publishDescriptor.requestSerialize;
 const deserialize = publishDescriptor.requestDeserialize;
+const maxBatchEvents = 512; // Collector limit. The wire byte limit still applies.
+const maxBatchBytes = 512 * 1024;
 
 async function syncDirectory(directory) {
   const handle = await open(directory, 'r');
@@ -125,13 +127,13 @@ export class DurableSpool {
     });
   }
 
-  readBatch({ maxEvents = 128, maxBytes = 512 * 1024 } = {}) {
+  readBatch({ maxEvents = maxBatchEvents, maxBytes = maxBatchBytes } = {}) {
     return this.exclusive(async () => {
       const events = [];
       let bytes = 0;
-      for (let sequence = this.state.acknowledged + 1; sequence < this.state.nextSequence; sequence++) {
+      for (let sequence = this.state.acknowledged + 1; sequence < this.state.nextSequence && events.length < maxEvents; sequence++) {
+        if (events.length && bytes + this.sizes.get(sequence) > maxBytes) break;
         const buffer = await readFile(this.eventPath(sequence));
-        if (events.length && (events.length >= maxEvents || bytes + buffer.length > maxBytes)) break;
         const decoded = deserialize(buffer);
         if (decoded.invocationId !== this.registration.invocationId || decoded.streamId !== this.streamId
           || decoded.events?.length !== 1 || decoded.events[0].sequence !== sequence) {
@@ -262,7 +264,9 @@ export class ReliableUploader {
           await this.pause(250);
           continue;
         }
-        if (this.spool.pendingCount > 0 && !this.flushing && this.batchWindowMs > 0) {
+        // The window coalesces small bursts. A full batch can leave immediately.
+        if (!this.flushing && this.batchWindowMs > 0 && this.spool.pendingCount < maxBatchEvents &&
+            this.spool.pendingBytes < maxBatchBytes) {
           await new Promise(resolve => {
             const done = () => { clearTimeout(timer); this.flushWake = undefined; resolve(); };
             const timer = setTimeout(done, this.batchWindowMs);
