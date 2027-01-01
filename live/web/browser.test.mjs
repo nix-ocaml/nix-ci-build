@@ -238,6 +238,27 @@ test(
       await page
         .getByRole("heading", { name: /Build package sets.*1234/ })
         .waitFor();
+      const timeline = page.getByRole("region", { name: "Workflow timeline" });
+      await timeline.waitFor();
+      const timelineRow = timeline
+        .locator(".pt-label")
+        .filter({ hasText: "native-5.4" });
+      await timelineRow.click();
+      await timeline.getByRole("button", { name: "Fit job" }).click();
+      await timeline.getByRole("button", { name: "Reset zoom" }).waitFor();
+      await timeline.locator(".pt-axis .pt-track").dblclick();
+      assert.equal(
+        await timeline.getByRole("button", { name: "Reset zoom" }).count(),
+        0,
+      );
+      const track = timeline.locator(".pt-open .pt-track");
+      const box = await track.boundingBox();
+      await page.mouse.move(box.x + box.width * 0.2, box.y + 6);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.6, box.y + 6);
+      await page.mouse.up();
+      await timeline.getByRole("button", { name: "Reset zoom" }).click();
+      await timelineRow.click();
       await page
         .getByRole("button", {
           name: "Inspect native-5.4: Running",

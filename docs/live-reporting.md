@@ -1,73 +1,48 @@
 # Live GitHub builds
 
-The custom action, gRPC collector, protobuf contract, and local visualizer live
-in this repository. The action wraps the existing builder: it works with a
-single package set, shared planning, an individual matrix worker, or the local
-DAG runner. It does not replace Nix's execution or cache decisions.
+The [distributed workflow](https://github.com/nix-ocaml/nix-ci-build-action)
+runs the planner and workers. This repository supplies the shared reporter,
+protobuf contract, collector and dashboard.
 
-## Use the action
+## Connect a workflow
 
-Install Nix as usual, then replace the builder's shell step:
+Install the [GitHub App](#connect-users-and-teams-with-a-github-app) on the
+repository to see workflow starts, runner queues, steps and conclusions.
+The collector uses the installation's Actions read access to import the plan
+and finished workers as artifacts become available. It also checks the final
+combined report. No dashboard variables or secrets are needed for this mode.
 
 ```yaml
+name: Packages
+on: [push, pull_request]
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v31
-      - uses: nix-ocaml/nix-ci-build/action@live-build-visualizer
-        id: build
-        with:
-          flake: .#legacyPackages.x86_64-linux.ocamlPackages
-          endpoint: https://your-domain.ngrok.app
-          report-url: http://127.0.0.1:8799
-          report-dir: report
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: build-report-${{ github.run_attempt }}
-          path: report/
+  packages:
+    uses: nix-ocaml/nix-ci-build-action/.github/workflows/build.yml@dff85578d638284a6b5231597e3789c56d2ada89
+    with:
+      sets: |
+        .#packages.x86_64-linux
+        .#checks.x86_64-linux
 ```
 
-The branch reference is for this preview; use the reviewed commit SHA when
-integrating it elsewhere. The action bundles its Node dependencies, so consuming
-workflows need no npm install. It uses an immutable builder revision by default.
-Set `executable: nix-ci-build` to reuse a builder already installed or imported
-on the runner. This is useful for a large matrix: build the tool once and import
-its exact closure on each worker, as in the existing demo.
+That preview pin includes [the reporting integration](https://github.com/nix-ocaml/nix-ci-build-action/pull/2).
+For progress **inside** a job, set the repository variable
+`NIX_CI_LIVE_ENDPOINT` to the trusted collector's HTTPS gRPC origin. Give
+the caller `id-token: write` alongside `contents: read`. Optionally set
+`NIX_CI_LIVE_URL` to the dashboard origin to add a link to the run.
+The action bundles the reporter. The same workflow works offline.
 
-`endpoint` is the TLS gRPC ingestion address. `report-url` is the browser address
-on your machine; the ngrok ingestion URL does not serve the dashboard. The
-action prints the run link immediately and writes it into its final summary.
-An empty endpoint keeps the ordinary offline build/report behavior.
+The Pipeline tab aligns GitHub's runner queue and steps with Nix phases and
+package activity underneath. Drag across a row to zoom, double-click to reset,
+or select a job for step timings and a link to its package waterfall. Path
+imports include dependencies from existing caches. The count from other
+workers includes only paths reported as published by a declared prerequisite
+and imported by that consumer. Neither count estimates builds avoided.
 
-Extra command arguments are a JSON array, without shell interpolation:
-
-```yaml
-- uses: nix-ocaml/nix-ci-build/action@live-build-visualizer
-  id: plan
-  with:
-    executable: nix-ci-build
-    endpoint: ${{ vars.NIX_CI_LIVE_ENDPOINT }}
-    report-dir: plan
-    args: '["--plan-sets", "sets.json"]'
-```
-
-The planner's `shared`, `packages`, `has-shared`, and `has-packages` outputs
-remain available as step outputs for `fromJSON(...)` dynamic matrices. On each
-worker, pass `matrix: ${{ toJSON(matrix) }}` and the usual `--execute-plan` and
-`--group` arguments. The planner announces the groups and dependencies before
-any worker starts; the dashboard attaches incoming invocations to those groups.
-
-The [shared dependency demo](../.github/workflows/shared-plan-demo.yml) is a
-complete example, including the portable plan, exact builder closure, artifact
-caches, and reports. Its manual dispatch accepts `live-endpoint` and `report-url`;
-the endpoint can also be set as the `NIX_CI_LIVE_ENDPOINT` repository variable.
+The [demo](../.github/workflows/shared-plan-demo.yml) exercises the reporter
+CLI directly. Its manual dispatch accepts `live-endpoint` and `report-url`.
 
 ## Start the local collector and visualizer
 
@@ -120,7 +95,7 @@ The endpoint forwards to `http://127.0.0.1:50051` with
 to the local gRPC server; ordinary HTTP/1.1 forwarding does not carry gRPC.
 See ngrok's [HTTP/2 forwarding documentation](https://ngrok.com/docs/gateway/endpoints/http#http2-forwarding).
 
-Use the resulting HTTPS address as the action's `endpoint`. GitHub supplies a
+Use the resulting HTTPS address for `NIX_CI_LIVE_ENDPOINT`. GitHub supplies a
 short-lived OIDC token with the configured audience; the collector verifies
 the signature, issuer, expiry, repository, workflow attempt, and job identity.
 There is no long-lived upload secret to add to repository settings. See the
@@ -157,8 +132,10 @@ give every member access to all of its builds.
 
 Signed workflow webhooks create runs before the first builder starts. Runner
 queueing, setup steps, failures, and cancellations remain visible even if the
-reporter never runs. The existing action then adds the package plan, dynamic
-matrix dependencies, and measured Nix activity to that same workflow attempt.
+reporter never runs. The collector joins the package plan, dynamic matrix dependencies and
+measured Nix activity to that same attempt. A complete live stream takes
+precedence over a saved report. An interrupted stream can be filled from its
+report without changing the uploader's acknowledgement cursor.
 All workflows observed in connected repositories are available; workflows that
 never report Nix activity retain their GitHub job view.
 
@@ -167,6 +144,13 @@ does not start with an empty dashboard. A bounded background scan checks up to
 30 recent runs from one connected repository per tick, at most once per minute
 per repository. This repairs missed discovery webhooks; it does not backfill
 the repository's entire history or manufacture package telemetry for old runs.
+
+The collector reads only structured JSON and event files in recognized
+workflow archives. It skips expired files and archives over 64 MiB, and
+limits expanded evidence to 96 MiB per archive. The plan artifact can include
+a large Nix store export. When it exceeds the limit, the smaller combined
+report can still populate the dashboard after the workflow completes.
+Missing reports remain visible alongside GitHub's job conclusions.
 
 No App registration is required for local mode or the development tests. When
 ready to connect a real App, copy [`live/github-app.env.example`](../live/github-app.env.example)
@@ -211,8 +195,8 @@ Both listeners still bind to loopback. Forward the public dashboard origin to
 HTTP port 8799 through a TLS reverse proxy, and use a separate HTTP/2 endpoint
 for gRPC port 50051 (or route the protobuf service path to that port).
 The existing ingestion-only ngrok example does not route the browser or webhook
-endpoints. Set the action's `report-url` to the dashboard origin and `endpoint`
-to the gRPC origin. Runner uploads still use GitHub OIDC; browser cookies and
+endpoints. Set `NIX_CI_LIVE_URL` to the dashboard origin and
+`NIX_CI_LIVE_ENDPOINT` to the gRPC origin. Runner uploads still use GitHub OIDC; browser cookies and
 App secrets are never sent to the runner.
 
 OAuth uses browser-bound, one-use state and PKCE. Session cookies are HttpOnly,
@@ -235,7 +219,6 @@ the package-set planner.
 ```sh
 npm --prefix live test
 npm --prefix live run build
-npm --prefix live run build:action
 ```
 
 To exercise the browser too, install Chromium with
@@ -249,10 +232,10 @@ inside the development shell. It plans two fixture package sets, executes their
 shared prerequisite once, and leaves the dashboard open with the collected
 evidence. This uses local development credentials, separately from the OIDC test.
 
-The checked-in action bundle is reproducible from `live/package-lock.json`.
-CI rebuilds it and checks for differences. Changes to the wire format belong
-in [`reporting.proto`](../proto/nix_ci_build/v1/reporting.proto); preserve field
-numbers when evolving it.
+The root package exports the reporter for the TypeScript workflow adapter.
+The [action repository](https://github.com/nix-ocaml/nix-ci-build-action)
+pins it and checks that the committed bundle is reproducible. Preserve field
+numbers when changing [`reporting.proto`](../proto/nix_ci_build/v1/reporting.proto).
 
 Local integration tests use an explicitly enabled development authenticator
 with a private token file. Production mode never falls back to development

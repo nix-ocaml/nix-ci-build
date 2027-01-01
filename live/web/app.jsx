@@ -17,6 +17,7 @@ import { StatusPill } from "@datadog/druids/pills/StatusPill";
 import { Table } from "@datadog/druids/table/Table";
 import "@datadog/druids/styles.css";
 import "./style.css";
+import PipelineTime from "./pipeline-time.jsx";
 import Waterfall from "./waterfall.jsx";
 import TimelineOverview from "./timeline-overview.jsx";
 import { clampWindow, zoomWindow } from "./timeline-math.js";
@@ -713,7 +714,15 @@ function RunView({ payload, now, route, navigate, paused }) {
   );
   const stages = useMemo(() => stageGroups(jobs), [jobs]);
   const metric = (key) => {
+    const rootCount = key === "built" || key === "cached";
+    if (
+      key === "built" &&
+      run.planSummary?.total > 0 &&
+      run.planSummary.cached === run.planSummary.total
+    )
+      return 0;
     const values = current
+      .filter((job) => !rootCount || job.kind !== "shared")
       .map((job) => job.metrics[key])
       .filter((value) => typeof value === "number");
     return values.length ? values.reduce((a, b) => a + b, 0) : null;
@@ -778,7 +787,7 @@ function RunView({ payload, now, route, navigate, paused }) {
     {
       value: "diagnostics",
       label: "Diagnostics",
-      count: diagnostics.length + attention.length + githubFailures.length,
+      count: diagnostics.length + attention.length + additionalWorkflowFailures,
       countLevel:
         attention.some((job) => statusOf(job) === "failed") ||
         githubFailures.length
@@ -866,14 +875,22 @@ function RunView({ payload, now, route, navigate, paused }) {
         <span>
           {waitingForTelemetry ? (
             workflowFinished ? (
-              "No build reports received"
+              run.reportState === "pending" ? (
+                "Retrieving the combined report"
+              ) : (
+                "No build reports received"
+              )
             ) : (
               "Workflow discovered · awaiting package activity"
             )
           ) : github && current.length ? (
             <>
-              Build reports:{" "}
+              {current.some((job) => job.source === "artifact")
+                ? "Saved build reports · "
+                : "Build reports: "}
               <strong>{STATUS_LABEL[statusOf(run)] || statusOf(run)}</strong>
+              {run.planSummary &&
+                ` · ${number(run.planSummary.cached)} of ${number(run.planSummary.total)} roots cached at planning`}
             </>
           ) : github?.conclusion ? (
             <>
@@ -954,14 +971,18 @@ function RunView({ payload, now, route, navigate, paused }) {
       ) : (
         <section className="run-metrics" aria-label="Run metrics">
           <Metric
-            label="Observed wall time"
+            label={
+              run.workflowStartedAt ? "Workflow time" : "Observed wall time"
+            }
             value={duration(elapsed(run, now))}
             hint={
-              run.finishedAt
-                ? "Completed observation"
-                : paused
-                  ? "Snapshot time"
-                  : "Since first observation"
+              run.workflowFinishedAt
+                ? "Includes setup and reporting"
+                : run.finishedAt
+                  ? "Completed observation"
+                  : paused
+                    ? "Snapshot time"
+                    : "Since first observation"
             }
           />
           <Metric
@@ -984,17 +1005,26 @@ function RunView({ payload, now, route, navigate, paused }) {
             value={`${number(metric("built"))} / ${number(metric("cached"))}`}
             hint={
               metric("actualBuilds") === null
-                ? "Reported root request counts"
+                ? run.planSummary?.total > 0 &&
+                  run.planSummary.cached === run.planSummary.total
+                  ? "All roots already cached"
+                  : "Reported root request counts"
                 : `${number(metric("actualBuilds"))} actual derivation builds`
             }
           />
           <Metric
-            label="Downloads"
-            value={number(metric("downloads"))}
+            label={metric("imports") ? "Downloads / imports" : "Downloads"}
+            value={
+              metric("imports")
+                ? `${number(metric("downloads"))} / ${number(metric("imports"))}`
+                : number(metric("downloads"))
+            }
             hint={
-              metric("uploads") === null
-                ? "Unreported values show —"
-                : `${number(metric("uploads"))} publications`
+              metric("published")
+                ? `${number(metric("published"))} paths published`
+                : metric("uploads") === null
+                  ? "Unreported values show —"
+                  : `${number(metric("uploads"))} publications`
             }
           />
           <Metric
@@ -1025,6 +1055,14 @@ function RunView({ payload, now, route, navigate, paused }) {
           impact="low"
           hasRoundedTabs={false}
         />
+        {validTab === "pipeline" && (
+          <PipelineTime
+            key={run.id}
+            payload={payload}
+            now={now}
+            inspect={(job) => navigate({ jobKey: job.key, tab: "activity" })}
+          />
+        )}
         {validTab === "pipeline" && waitingForTelemetry ? (
           <>
             <div
@@ -1036,12 +1074,16 @@ function RunView({ payload, now, route, navigate, paused }) {
               <div>
                 <h2>
                   {workflowFinished
-                    ? "Workflow finished without build reports"
+                    ? run.reportState === "pending"
+                      ? "Retrieving build reports"
+                      : "Workflow finished without build reports"
                     : "Your workflow is underway"}
                 </h2>
                 <p>
                   {workflowFinished
-                    ? "No build reports have arrived for this run. Inspect the runner jobs and steps below, including any failures before the build started."
+                    ? run.reportState === "pending"
+                      ? "GitHub has finished. The collector is checking for saved plans and worker reports."
+                      : "No build reports have arrived for this run. Inspect the runner jobs and steps below, including any failures before the build started."
                     : "Runner jobs appear as GitHub starts them. Package timelines and the dependency pipeline will join this view when build reports arrive."}
                 </p>
               </div>

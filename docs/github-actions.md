@@ -1,4 +1,10 @@
-# Build package sets with one workflow call
+# GitHub Actions
+
+For new workflows, use [nix-ci-build-action](https://github.com/nix-ocaml/nix-ci-build-action).
+Pass all package sets through its `sets` input. See the [dashboard guide](live-reporting.md)
+for artifact import and optional live reporting.
+
+## In-repository workflow
 
 Keep the package selection and cache settings in your repository. The reusable
 workflow handles planning, shared prerequisites, package workers, and the

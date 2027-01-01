@@ -1,3 +1,4 @@
+import { pipelineTime } from "./pipeline-time.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -167,4 +168,75 @@ test("outbound links accept only HTTP(S) and unknown metrics stay nullable", () 
     normalizePayload({ jobs: [{ id: "planned" }] }).jobs[0].metrics,
     {},
   );
+});
+
+test("runner and package timelines share one clock without counting nested work twice", () => {
+  const gh = {
+    id: "2",
+    name: "Packages / x",
+    createdAt: 101000,
+    startedAt: 104000,
+    completedAt: 150000,
+    status: "completed",
+    conclusion: "success",
+    steps: [
+      {
+        name: "Import the exact builder",
+        startedAt: 105000,
+        completedAt: 110000,
+      },
+    ],
+  };
+  const model = pipelineTime(
+    {
+      run: { workflowStartedAt: 80, workflowFinishedAt: 159 },
+      jobs: [
+        {
+          ...base,
+          github: gh,
+          startedAt: 110,
+          finishedAt: 148,
+          handoffs: [{ outputs: ["/nix/store/example"] }],
+        },
+      ],
+      githubJobs: [gh, { ...gh, id: "3", conclusion: "skipped" }],
+      activities: [{ ...event, finishedAt: 140 }],
+    },
+    300,
+  );
+  assert.deepEqual([model.start, model.end], [80, 159]);
+  assert.equal(model.rows.length, 1);
+  const [row] = model.rows;
+  assert.equal(row.end - row.start, 49);
+  assert.deepEqual(
+    row.segments.map((item) => [item.kind, item.end - item.start]),
+    [
+      ["queue", 3],
+      ["tool", 5],
+    ],
+  );
+  assert.equal(row.nix[0].end, 140);
+  assert.equal(row.handoffs.length, 1);
+});
+
+test("queued jobs stay visible before the first report and stale work stops at the last heartbeat", () => {
+  const model = pipelineTime(
+    {
+      run: { startedAt: 90 },
+      jobs: [{ ...base, status: "stale", stale: true }],
+      activities: [event],
+      githubJobs: [
+        {
+          id: "x",
+          name: "Builder",
+          createdAt: 97000,
+          status: "queued",
+          steps: [],
+        },
+      ],
+    },
+    200,
+  );
+  assert.equal(model.rows[0].segments[0].end, 200);
+  assert.equal(model.rows[1].nix[0].end, 140);
 });
