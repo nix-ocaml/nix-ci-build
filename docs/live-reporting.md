@@ -1,0 +1,309 @@
+# Live GitHub builds
+
+The [distributed workflow](https://github.com/nix-ocaml/nix-ci-build-action)
+runs the planner and workers. This repository supplies the shared reporter,
+protobuf contract, collector and dashboard.
+
+## Connect a workflow
+
+Install the [GitHub App](#connect-users-and-teams-with-a-github-app) on the
+repository to see workflow starts, runner queues, steps and conclusions.
+The collector uses the installation's Actions read access to import the plan
+and finished workers as artifacts become available. It also checks the final
+combined report. No dashboard variables or secrets are needed for this mode.
+
+```yaml
+name: Packages
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    uses: nix-ocaml/nix-ci-build-action/.github/workflows/build.yml@main
+    with:
+      sets: |
+        .#packages.x86_64-linux
+        .#checks.x86_64-linux
+```
+
+For reproducible builds, pin the workflow to a commit that includes
+[the reporting integration](https://github.com/nix-ocaml/nix-ci-build-action/pull/2).
+For progress **inside** a job, set the repository variable
+`NIX_CI_LIVE_ENDPOINT` to the trusted collector's HTTPS gRPC origin. Give
+the caller `id-token: write` alongside `contents: read`. Optionally set
+`NIX_CI_LIVE_URL` to the dashboard origin to add a link to the run.
+The action bundles the reporter. The same workflow works offline.
+
+The Pipeline tab aligns GitHub's runner queue and steps with Nix phases and
+package activity underneath. Drag across a row to zoom, double-click to reset,
+or select a job for step timings and a link to its package waterfall. Path
+imports include dependencies from existing caches. The count from other
+workers includes only paths reported as published by a declared prerequisite
+and imported by that consumer. Neither count estimates builds avoided.
+
+The [demo](../.github/workflows/shared-plan-demo.yml) exercises the reporter
+CLI directly. Its manual dispatch accepts `live-endpoint` and `report-url`.
+
+## Start the local collector and visualizer
+
+Use Node 24 or newer (`nix develop` includes it):
+
+```sh
+npm --prefix live ci
+npm --prefix live run build
+NIX_CI_LIVE_REPOSITORIES=nix-ocaml/nix-ci-build,nix-ocaml/nix-overlays \
+NIX_CI_LIVE_OIDC_AUDIENCE=nix-ci-build \
+  npm --prefix live start
+```
+
+Open <http://127.0.0.1:8799>. The collector persists data in SQLite and exposes
+gRPC on `127.0.0.1:50051`. Both listeners bind to loopback. Configuration:
+
+| Variable | Purpose |
+| --- | --- |
+| `NIX_CI_LIVE_REPOSITORIES` | Required comma-separated repository allowlist in local mode; optional additional restriction in GitHub service mode. |
+| `NIX_CI_LIVE_OIDC_AUDIENCE` | Required OIDC audience; the action defaults to `nix-ci-build`. |
+| `NIX_CI_LIVE_DB` | SQLite file; defaults to `live/data/events.sqlite` in this checkout. |
+| `NIX_CI_LIVE_HTTP_PORT` | Browser/read API port; default `8799`. |
+| `NIX_CI_LIVE_GRPC_PORT` | Ingestion port; default `50051`. |
+| `NIX_CI_LIVE_GITHUB_TOKEN` | Optional collector-side token with Actions read access for local job/step reconciliation. Service mode uses installation tokens instead. |
+
+The dashboard shows repositories, workflow attempts, PRs, branches, commits,
+the evolving matrix, and per-job build waterfalls. It uses Radix Themes for
+the interface and TanStack Table for sorting and paging through activities.
+These dependencies stay in the dashboard bundle. Browsers receive updates
+over SSE and runners upload events to the collector over gRPC/protobuf.
+
+With GitHub reconciliation enabled, the dashboard also has GitHub's runner
+queues, steps, and final conclusions. The token stays on the collector. Without
+it, the UI reports observed builder state and missing heartbeats; successful
+builder invocations alone cannot establish the result of a whole workflow.
+
+## Expose ingestion with ngrok
+
+The project's Nix shell includes ngrok. Configure your account locally from
+`nix develop`, then add the endpoint from
+[`live/ngrok.example.yml`](../live/ngrok.example.yml) to your private ngrok v3
+configuration, optionally setting your reserved domain, and start it:
+
+```sh
+nix develop -c ngrok start nix-ci-build
+```
+
+The endpoint forwards to `http://127.0.0.1:50051` with
+`upstream.protocol: http2`. ngrok terminates TLS and forwards HTTP/2 cleartext
+to the local gRPC server; ordinary HTTP/1.1 forwarding does not carry gRPC.
+See ngrok's [HTTP/2 forwarding documentation](https://ngrok.com/docs/gateway/endpoints/http#http2-forwarding).
+
+Use the resulting HTTPS address for `NIX_CI_LIVE_ENDPOINT`. GitHub supplies a
+short-lived OIDC token with the configured audience; the collector verifies
+the signature, issuer, expiry, repository, workflow attempt, and job identity.
+There is no long-lived upload secret to add to repository settings. See the
+[GitHub OIDC reference](https://docs.github.com/en/actions/reference/security/oidc).
+
+## Delivery and lifecycle
+
+The uploader writes binary protobuf batches to a local spool before sending
+them. The collector acknowledges a contiguous sequence only after committing
+the events to SQLite. Identical resends are safe; conflicting duplicates and
+sequence gaps are rejected. Distinct invocation/stream identities prevent
+parallel workers and retries from sharing a sequence space.
+
+Metadata and plan dictionaries are sent when discovered. Progress travels as
+batched deltas over a persistent gRPC connection with gzip compression. The
+protocol carries normalized metadata and activity, not raw build logs or the
+runner environment. Complete logs remain in the build's report artifact.
+
+Reporting runs asynchronously and does not change the builder's exit code.
+Connection failures cause retry/backoff, with a bounded final flush and pending
+events retained in the report directory. A terminated runner can lose events
+not yet written or uploaded; missing heartbeats remain visibly stale, rather
+than being interpreted as success. GitHub reconciliation can establish the
+actual cancellation or job failure separately.
+
+## Connect users and teams with a GitHub App
+
+The same collector can run as a signed-in service. A user signs in with GitHub,
+connects repositories through an App installation, and switches between personal
+and organization workspaces in the dashboard. GitHub controls membership: each
+viewer sees only the intersection of the installation's selected repositories
+and their own repository access. Installing an App in an organization does not
+give every member access to all of its builds.
+
+Signed workflow webhooks create runs before the first builder starts. Runner
+queueing, setup steps, failures, and cancellations remain visible even if the
+reporter never runs. The collector joins the package plan, dynamic matrix dependencies and
+measured Nix activity to that same attempt. A complete live stream takes
+precedence over a saved report. An interrupted stream can be filled from its
+report without changing the uploader's acknowledgement cursor.
+All workflows observed in connected repositories are available; workflows that
+never report Nix activity retain their GitHub job view.
+
+On first connection, the dashboard imports the latest attempts of up to 30
+runs. Subsequent scans page back to the previous successful scan with five
+minutes of overlap. Each tick reads up to four pages for one repository.
+SQLite records progress so recovery can continue across restarts. Discovery
+fills gaps in the run list. Earlier attempts and expired reports may remain
+unavailable.
+
+The collector reads only structured JSON and event files in recognized
+workflow archives. It skips expired files and archives over 64 MiB, and
+limits expanded evidence to 96 MiB per archive. The plan artifact can include
+a large Nix store export. When it exceeds the limit, the smaller combined
+report can still populate the dashboard after the workflow completes.
+Missing reports remain visible alongside GitHub's job conclusions.
+
+No App registration is required for local mode or the development tests. When
+ready to connect a real App, copy [`live/github-app.env.example`](../live/github-app.env.example)
+outside the checkout, fill in its values, and start from the repository root:
+
+```sh
+nix develop
+npm --prefix live ci
+npm --prefix live run build
+node --env-file=/absolute/path/to/github-app.env live/server.mjs
+```
+
+| App setting | Value |
+| --- | --- |
+| Callback URL | `<NIX_CI_LIVE_PUBLIC_URL>/auth/github/callback` |
+| Setup URL | `<NIX_CI_LIVE_PUBLIC_URL>/auth/github/installed` |
+| Webhook URL | `<NIX_CI_LIVE_PUBLIC_URL>/webhooks/github` |
+| Webhook secret | `NIX_CI_LIVE_GITHUB_WEBHOOK_SECRET` |
+| Repository permissions | Actions: read; Metadata: read |
+| Subscribed events | Workflow run; Workflow job |
+
+With a setup URL, leave **Request user authorization (OAuth) during
+installation** disabled; users sign in through the dashboard. Installation and
+repository-selection lifecycle events update the connections, and authorization
+revocation invalidates the user's sessions. The setup callback refreshes the
+user's actual GitHub permissions rather than trusting its `installation_id`
+query parameter. See GitHub's [App setup URL documentation](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/about-the-setup-url)
+and [user-accessible installation repositories endpoint](https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-user-access-token).
+
+| Variable | Purpose |
+| --- | --- |
+| `NIX_CI_LIVE_ACCESS_MODE` | `local` (default) or `github`. GitHub mode requires complete App configuration and OIDC reporter authentication. |
+| `NIX_CI_LIVE_PUBLIC_URL` | Public HTTPS origin of the dashboard, OAuth callbacks, and webhooks. HTTP is accepted only for loopback development. |
+| `NIX_CI_LIVE_GITHUB_APP_ID` | Numeric GitHub App ID. |
+| `NIX_CI_LIVE_GITHUB_CLIENT_ID` | App OAuth client ID. |
+| `NIX_CI_LIVE_GITHUB_CLIENT_SECRET` | App OAuth client secret. |
+| `NIX_CI_LIVE_GITHUB_PRIVATE_KEY_FILE` | Path to the App's downloaded RSA PEM key. |
+| `NIX_CI_LIVE_GITHUB_WEBHOOK_SECRET` | Webhook HMAC secret, at least 32 bytes. |
+| `NIX_CI_LIVE_SESSION_SECRET` | Stable random secret, at least 32 bytes, used to encrypt stored GitHub credentials. Keep it with the database across restarts. |
+| `NIX_CI_LIVE_ADMIN_IDS` | Optional comma-separated numeric GitHub user IDs for the sync health panel under Connections. |
+| `NIX_CI_LIVE_BIND` | Defaults to `127.0.0.1`. Use `0.0.0.0` behind a TLS proxy with GitHub access mode, an HTTPS origin and OIDC. |
+
+Both listeners default to loopback. Forward the public dashboard origin to
+HTTP port 8799 through a TLS reverse proxy, and use a separate HTTP/2 endpoint
+for gRPC port 50051 (or route the protobuf service path to that port).
+The existing ingestion-only ngrok example does not route the browser or webhook
+endpoints. Set `NIX_CI_LIVE_URL` to the dashboard origin and
+`NIX_CI_LIVE_ENDPOINT` to the gRPC origin. Runner uploads still use GitHub OIDC; browser cookies and
+App secrets are never sent to the runner.
+
+OAuth uses browser-bound, one-use state and PKCE. Session cookies are HttpOnly,
+SameSite=Lax, and Secure on HTTPS. Connections and encrypted OAuth credentials
+persist in the same SQLite database as builds. API responses and live events
+are filtered by numeric repository ID. GitHub access is refreshed at most every
+five minutes while viewing; signed installation changes invalidate it immediately.
+If permission refresh fails, the service stops returning new private build data
+until it can verify access again. Actions tokens are short-lived and scoped
+to the repository being reconciled. A disconnected repository's historical data
+stays in SQLite but is not visible through its former connection.
+
+## Recovery after an interruption
+
+Each reconciliation pass refreshes up to five workflow attempts. Queued and
+running workflows go first. When completed attempts still need job or report
+data, at least one slot goes to that backlog. Both queues rotate between
+passes and skip attempts waiting for a retry.
+
+At startup and every minute, the collector scans the App's
+[delivery history](https://docs.github.com/en/rest/apps/webhooks) for failures
+within the last 72 hours. It follows pagination, groups attempts by delivery
+GUID, and requests up to ten redeliveries per pass with exponential backoff
+and five attempts per GUID. Recovery requires a successful delivery in
+GitHub's history. A queued retry still counts as outstanding.
+
+The collector also checks installations at startup and every five minutes.
+It uses a metadata-only token per installation to check repository selection.
+Only a user's own OAuth grant can give that user access. An incomplete scan
+leaves the previous inventory intact.
+
+Administrators can open **Connections → GitHub sync health** to check the
+last successful scans, delivery counts, and run discovery for repositories
+they can access. Check **Advanced → Recent deliveries** in the GitHub App
+settings if retries are exhausted. Recovery depends on GitHub retaining the
+relevant runs, deliveries and artifacts.
+
+## Deploy on Fly.io
+
+The [Fly configuration](../live/fly.toml) runs one always-on Machine in
+`iad` with one shared CPU, 1 GB RAM and a 1 GB encrypted volume for
+`/data/events.sqlite`. Keep a single writer. A deploy briefly interrupts
+the dashboard and reporter while the Machine restarts. Fly terminates TLS
+for the dashboard on port 443 and [native HTTP/2](https://docs.fly.io/networking/services)
+for gRPC on port 50051.
+
+Use the app's HTTPS origin for the GitHub App settings above. Store the
+completed environment file and PEM outside the checkout. With Node 24 and
+`flyctl` signed in to the app's organization, run from the repository root
+
+```sh
+node live/ci/stage-fly-secrets.mjs ~/.config/nix-ci-build/fly/github-app.env
+flyctl deploy --config live/fly.toml --remote-only --ha=false
+flyctl checks list --app nix-ci-build-live
+curl -fsS https://nix-ci-build-live.fly.dev/healthz
+```
+
+The staging command imports only the App credentials, admin IDs and session
+secret via stdin. Fly writes the decoded PEM to `/run/github-app.pem` at boot.
+The entrypoint grants the unprivileged Node process access to the key and
+volume. Keep the session secret stable across releases.
+
+Sign in and install the App on the selected repositories. For live reporting,
+set `NIX_CI_LIVE_URL` to `https://nix-ci-build-live.fly.dev` and
+`NIX_CI_LIVE_ENDPOINT` to `https://nix-ci-build-live.fly.dev:50051`.
+
+After verifying the first deployment, enable automatic releases by setting the
+repository variable `FLY_LIVE_DEPLOY` to `true`. Restrict the `fly-live` GitHub
+environment to the `master` branch and store an app-scoped
+[Fly deploy token](https://docs.fly.io/launch/continuous-deployment-with-github-actions)
+there as `FLY_API_TOKEN`. The live reporting workflow tests changes, boots
+the production image offline, then deploys successful pushes to `master`
+that affect the service. Pull requests use disposable credentials in tests.
+
+## Development
+
+```sh
+npm --prefix live test
+npm --prefix live run build
+```
+
+To exercise the browser too, install Chromium with
+`npm --prefix live exec -- playwright install chromium`, then run
+`NIX_LIVE_BROWSER_TESTS=1 npm --prefix live test`. CI runs these checks and an
+authenticated transport fixture using a real GitHub OIDC token.
+
+For a real Nix run through the collector, use
+`node live/real-smoke.mjs --builder /absolute/path/to/nix-ci-build --http-port 8799 --keep-running`
+inside the development shell. It plans two fixture package sets, executes their
+shared prerequisite once, and leaves the dashboard open with the collected
+evidence. This uses local development credentials, separately from the OIDC test.
+
+The root package exports the reporter for the TypeScript workflow adapter.
+The [action repository](https://github.com/nix-ocaml/nix-ci-build-action)
+pins it and checks that the committed bundle is reproducible. Preserve field
+numbers when changing [`reporting.proto`](../proto/nix_ci_build/v1/reporting.proto).
+
+Local integration tests use an explicitly enabled development authenticator
+with a private token file. Production mode never falls back to development
+authentication when OIDC configuration is missing.
+
+The GitHub service tests simulate OAuth, App API responses, signed webhook
+deliveries, and two users with different permissions in the same organization.
+They exercise HTTP, SSE, OIDC/gRPC, revocation, and database restart together,
+without external credentials. The browser suite covers the sign-in and
+connection flow alongside the existing live timeline interactions.

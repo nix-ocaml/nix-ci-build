@@ -57,9 +57,9 @@ Running builds are never cancelled to pursue a cache import.
 
 ## Sharing dependencies across runner jobs
 
-For GitHub Actions, use the [reusable build workflow](docs/github-actions.md).
-One workflow call and a configuration file supply all package sets and cache
-settings; nix-ci-build owns the dynamic matrices, builder reuse, and reports.
+For GitHub Actions, use the [distributed build workflow](https://github.com/nix-ocaml/nix-ci-build-action).
+Give it the package sets in one call. It creates the matrices, prepares
+builders for each system and publishes the combined report.
 
 `--plan-sets sets.json` evaluates several package sets together and assigns
 each missing derivation to one worker. Shared prerequisites run first; package
@@ -176,6 +176,11 @@ console prints the summary's location instead of the full Markdown. The
 report directory always keeps its own `summary.md`.
 
 ## GitHub Actions
+
+The [connected dashboard](docs/live-reporting.md) follows branches, commits,
+pull requests and workflow attempts. It reads the plan and worker reports from
+GitHub and aligns runner setup, Nix activity and publication on one timeline.
+Enable optional gRPC streaming to see work inside a running job.
 
 Actions logs use colored status labels, short expandable plan and failure
 groups, and error annotations that point to the cause of a failure. Set

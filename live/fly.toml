@@ -1,0 +1,66 @@
+app = "nix-ci-build-live"
+primary_region = "iad"
+kill_signal = "SIGTERM"
+kill_timeout = "20s"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NIX_CI_LIVE_BIND = "0.0.0.0"
+  NIX_CI_LIVE_ACCESS_MODE = "github"
+  NIX_CI_LIVE_PUBLIC_URL = "https://nix-ci-build-live.fly.dev"
+  NIX_CI_LIVE_OIDC_AUDIENCE = "nix-ci-build"
+  NIX_CI_LIVE_DB = "/data/events.sqlite"
+
+[[files]]
+  guest_path = "/run/github-app.pem"
+  secret_name = "GITHUB_APP_PEM_BASE64"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "1gb"
+
+[mounts]
+  source = "events"
+  destination = "/data"
+  initial_size = "1gb"
+
+[[services]]
+  internal_port = 8799
+  protocol = "tcp"
+  auto_stop_machines = "off"
+
+  [[services.ports]]
+    port = 80
+    handlers = ["http"]
+    force_https = true
+
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+
+  [[services.http_checks]]
+    interval = "15s"
+    timeout = "3s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/healthz"
+    [services.http_checks.headers]
+      Host = "nix-ci-build-live.fly.dev"
+
+# Negotiate HTTP/2 at Fly's edge and speak h2c to the native gRPC server.
+[[services]]
+  internal_port = 50051
+  protocol = "tcp"
+  auto_stop_machines = "off"
+
+  [[services.ports]]
+    port = 50051
+    handlers = ["tls", "http"]
+    http_options = { h2_backend = true }
+
+  [[services.tcp_checks]]
+    interval = "15s"
+    timeout = "3s"
+    grace_period = "10s"

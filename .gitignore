@@ -3,3 +3,4 @@
 /nix-ci-build-report/
 /test-reports/
 /real-test-reports/
+/node_modules/

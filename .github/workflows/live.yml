@@ -1,0 +1,111 @@
+name: Live reporting
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.dockerignore'
+      - '.github/workflows/live.yml'
+      - 'live/**'
+      - 'proto/**'
+  pull_request:
+    paths:
+      - '.dockerignore'
+      - '.github/workflows/live.yml'
+      - 'package.json'
+      - 'live/**'
+      - 'proto/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: live/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: live
+      - run: npm run build
+        working-directory: live
+      - run: npx playwright install --with-deps chromium
+        working-directory: live
+      - run: npm test
+        working-directory: live
+        env:
+          NIX_LIVE_BROWSER_TESTS: '1'
+      - name: Start the OIDC collector
+        id: collector
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          node live/gha-smoke.mjs serve > "$RUNNER_TEMP/live-collector.log" 2>&1 &
+          node live/gha-smoke.mjs wait
+      - name: Exercise the reporter with GitHub OIDC
+        if: steps.collector.outcome == 'success'
+        env:
+          ENDPOINT: ${{ steps.collector.outputs.endpoint }}
+          REPORT_URL: ${{ steps.collector.outputs.report-url }}
+        run: |
+          node live/run.mjs --endpoint "$ENDPOINT" --report-url "$REPORT_URL" \
+            --name 'Transport fixture' --report-dir live-proof -- \
+            node live/gha-smoke.mjs build --report-dir live-proof
+      - name: Verify authenticated delivery
+        if: steps.collector.outcome == 'success'
+        run: node live/gha-smoke.mjs verify
+      - name: Boot the production image offline
+        run: |
+          docker build --tag live-test --file live/Dockerfile .
+          openssl genrsa -out "$RUNNER_TEMP/test.pem" 2048
+          python3 - <<'PY' > "$RUNNER_TEMP/fly.env"
+          import tomllib
+          with open("live/fly.toml", "rb") as config:
+              for key, value in tomllib.load(config)["env"].items():
+                  print(f"{key}={value}")
+          PY
+          docker run --rm --network none -i --tmpfs /data \
+            --env-file "$RUNNER_TEMP/fly.env" \
+            --volume "$RUNNER_TEMP/test.pem:/run/github-app.pem" \
+            live-test node --input-type=module < live/ci/verify-image.mjs
+      - name: Upload transport evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: live-reporting-proof-${{ github.run_attempt }}
+          path: |
+            live-proof/
+            ${{ runner.temp }}/nix-ci-live-gha/evidence.json
+            ${{ runner.temp }}/live-collector.log
+          if-no-files-found: ignore
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push' && github.repository == 'nix-ocaml/nix-ci-build' && github.ref == 'refs/heads/master' && vars.FLY_LIVE_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: fly-live
+      url: https://nix-ci-build-live.fly.dev
+    concurrency:
+      group: fly-live
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: superfly/flyctl-actions/setup-flyctl@bbcd1a56a152a17ba6a0f72011ea586b7364cbaa
+        with:
+          version: '0.5.46'
+      - name: Deploy the collector and dashboard
+        run: flyctl deploy --config live/fly.toml --remote-only --ha=false
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}

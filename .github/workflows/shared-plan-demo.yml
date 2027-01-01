@@ -2,6 +2,15 @@ name: Shared dependency demo
 
 on:
   workflow_dispatch:
+    inputs:
+      live-endpoint:
+        description: Optional HTTPS gRPC collector endpoint (ngrok)
+        type: string
+        required: false
+      report-url:
+        description: Browser dashboard URL on your machine
+        type: string
+        default: http://127.0.0.1:8799
   pull_request:
     paths:
       - '.github/workflows/shared-plan-demo.yml'
@@ -14,9 +23,13 @@ on:
       - 'flake.nix'
       - 'flake.lock'
       - 'dune-project'
+      - 'live/run.mjs'
+      - 'live/normalize.mjs'
+      - 'proto/**'
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: shared-plan-demo-${{ github.ref }}
@@ -27,6 +40,8 @@ defaults:
     shell: bash
 
 env:
+  LIVE_ENDPOINT: ${{ inputs.live-endpoint || vars.NIX_CI_LIVE_ENDPOINT }}
+  REPORT_URL: ${{ inputs.report-url || 'http://127.0.0.1:8799' }}
   # Stable across reruns, unique across workflow runs. This path is part of the
   # fixture derivations and must exist on each runner that executes a builder.
   LEDGER_DIR: /tmp/nix-ci-shared-${{ github.run_id }}
@@ -44,6 +59,10 @@ jobs:
       plan-ready: ${{ steps.plan.outcome == 'success' && steps.plan-artifact.outcome == 'success' }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
@@ -142,10 +161,11 @@ jobs:
             substituters =
             extra-substituters =
         run: |
-          ./result/bin/nix-ci-build \
-            --plan-sets demo-sets.json \
-            --report-dir plan
-          _build/default/test/shared_demo.exe ledgers plan
+          node live/run.mjs --endpoint "$LIVE_ENDPOINT" --report-url "$REPORT_URL" \
+            --name "Plan package sets" --report-dir plan -- \
+            ./result/bin/nix-ci-build --plan-sets demo-sets.json --report-dir plan
+      - name: Record expected builders for each worker
+        run: _build/default/test/shared_demo.exe ledgers plan
       - name: Publish the plan summary
         if: always()
         run: |
@@ -178,6 +198,10 @@ jobs:
       NIX_CI_BUILD_ATTEMPT_ID: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
@@ -236,12 +260,13 @@ jobs:
           NIX_CONFIG: |
             experimental-features = nix-command flakes
             sandbox = false
+          MATRIX: ${{ toJSON(matrix) }}
+          DISPLAY_NAME: Prerequisites / ${{ join(matrix.consumers, ', ') }}
         run: |
-          nix-ci-build \
-            --execute-plan plan --group "$GROUP_ID" \
-            --copy-from "file://$PWD/cache" \
-            --copy-to "file://$PWD/cache" \
-            --report-dir report
+          node live/run.mjs --endpoint "$LIVE_ENDPOINT" --report-url "$REPORT_URL" \
+            --matrix "$MATRIX" --name "$DISPLAY_NAME" --report-dir report -- \
+            nix-ci-build --execute-plan plan --group "$GROUP_ID" \
+              --copy-from "file://$PWD/cache" --copy-to "file://$PWD/cache" --report-dir report
       - name: Verify which builders ran
         run: &verify-ledger |
           LC_ALL=C sort "$LEDGER_DIR/builders.log" > report/observed
@@ -290,6 +315,10 @@ jobs:
       NIX_CI_BUILD_ATTEMPT_ID: ${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
@@ -356,12 +385,13 @@ jobs:
           NIX_CONFIG: |
             experimental-features = nix-command flakes
             sandbox = false
+          MATRIX: ${{ toJSON(matrix) }}
+          DISPLAY_NAME: Packages / ${{ join(matrix.consumers, ', ') }}
         run: |
-          nix-ci-build \
-            --execute-plan plan --group "$GROUP_ID" \
-            --copy-from "file://$PWD/prerequisites" \
-            --copy-to "file://$PWD/cache" \
-            --report-dir report
+          node live/run.mjs --endpoint "$LIVE_ENDPOINT" --report-url "$REPORT_URL" \
+            --matrix "$MATRIX" --name "$DISPLAY_NAME" --report-dir report -- \
+            nix-ci-build --execute-plan plan --group "$GROUP_ID" \
+              --copy-from "file://$PWD/prerequisites" --copy-to "file://$PWD/cache" --report-dir report
       - name: Verify the shared tool was imported
         run: *verify-ledger
       - name: Preserve the builder ledger
