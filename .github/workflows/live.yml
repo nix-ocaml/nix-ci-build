@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/live.yml'
-      - 'action/**'
+      - 'package.json'
       - 'live/**'
       - 'proto/**'
   workflow_dispatch:
@@ -36,26 +36,21 @@ jobs:
         working-directory: live
         env:
           NIX_LIVE_BROWSER_TESTS: '1'
-      - run: npm run build:action
-        working-directory: live
-      - name: Verify the committed action bundle
-        run: git diff --exit-code -- action/dist action/proto
       - name: Start the OIDC collector
         id: collector
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
           node live/gha-smoke.mjs serve > "$RUNNER_TEMP/live-collector.log" 2>&1 &
           node live/gha-smoke.mjs wait
-      - name: Exercise the bundled action with GitHub OIDC
+      - name: Exercise the reporter with GitHub OIDC
         if: steps.collector.outcome == 'success'
-        uses: ./action
-        with:
-          executable: node
-          args: '["live/gha-smoke.mjs", "build"]'
-          endpoint: ${{ steps.collector.outputs.endpoint }}
-          report-url: ${{ steps.collector.outputs.report-url }}
-          report-dir: live-proof
-          name: Transport fixture
+        env:
+          ENDPOINT: ${{ steps.collector.outputs.endpoint }}
+          REPORT_URL: ${{ steps.collector.outputs.report-url }}
+        run: |
+          node live/run.mjs --endpoint "$ENDPOINT" --report-url "$REPORT_URL" \
+            --name 'Transport fixture' --report-dir live-proof -- \
+            node live/gha-smoke.mjs build --report-dir live-proof
       - name: Verify authenticated delivery
         if: steps.collector.outcome == 'success'
         run: node live/gha-smoke.mjs verify

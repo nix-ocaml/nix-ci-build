@@ -62,7 +62,7 @@ if (mode === 'serve') {
   assert.equal(jobs[0].status, 'success');
   assert.ok(detail.activities.length > 0, 'typed build events reached the read API');
   await writeFile(join(directory, 'evidence.json'), JSON.stringify({ run, jobs, activities: detail.activities }, null, 2));
-  console.log('Verified the bundled action → GitHub OIDC → gRPC → SQLite → read API path.');
+  console.log('Verified the reporter → GitHub OIDC → gRPC → SQLite → read API path.');
 } else {
   throw new Error('Expected serve, wait, build, or verify');
 }

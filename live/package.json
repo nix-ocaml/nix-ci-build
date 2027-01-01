@@ -8,7 +8,6 @@
   },
   "scripts": {
     "build": "node build-web.mjs",
-    "build:action": "node ../action/build.mjs",
     "start": "node server.mjs",
     "test": "node --test *.test.mjs web/*.test.mjs"
   },
