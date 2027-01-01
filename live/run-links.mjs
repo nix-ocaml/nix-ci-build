@@ -1,5 +1,5 @@
 // Keep the collector's opaque run keys out of GitHub deep links. Local runs
-// can have arbitrary IDs, so they retain the original encoded path.
+// can have arbitrary IDs, so use a single encoded segment for those.
 const githubKey = /^github:([a-z0-9-]+\/(?!\.{1,2}:)[a-z0-9._-]+):([1-9]\d*):([1-9]\d*)$/i;
 const githubPath = /^\/([a-z0-9-]+\/(?!\.{1,2}\/)[a-z0-9._-]+)\/runs\/([1-9]\d*)\/attempts\/([1-9]\d*)\/?$/i;
 
@@ -13,9 +13,12 @@ export function runPath(key) {
 export function runKeyFromPath(pathname) {
   const match = githubPath.exec(pathname);
   if (match) return `github:${match[1].toLowerCase()}:${match[2]}:${match[3]}`;
-  const legacy = /^\/runs\/(.+?)\/?$/.exec(pathname);
-  if (!legacy) return null;
-  try { return decodeURIComponent(legacy[1]); } catch { return null; }
+  const local = /^\/runs\/([^/]+)$/.exec(pathname);
+  if (!local) return null;
+  try {
+    const key = decodeURIComponent(local[1]);
+    return githubKey.test(key) ? null : key;
+  } catch { return null; }
 }
 
 export function isRunRepository(key, repository) {

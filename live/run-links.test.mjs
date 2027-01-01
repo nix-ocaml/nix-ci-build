@@ -10,7 +10,7 @@ test('CI and the browser agree on repository, run and retry without rounding IDs
   assert.equal(runPath(key), path);
   assert.equal(predictedReportUrl('https://example.org/', { run }), 'https://example.org' + path);
   assert.equal(runKeyFromPath(path + '/'), key);
-  assert.equal(runKeyFromPath('/runs/' + encodeURIComponent(key)), key);
+  assert.equal(runKeyFromPath('/runs/' + encodeURIComponent(key)), null);
   assert.ok(isRunRepository(key, run.repository));
   assert.ok(!isRunRepository(key, 'different/project'));
 });
@@ -20,7 +20,7 @@ test('non-GitHub IDs stay opaque and arbitrary paths do not become run routes', 
     assert.equal(runPath(key), '/runs/' + encodeURIComponent(key));
     assert.equal(runKeyFromPath(runPath(key)), key);
   }
-  for (const path of ['/runs/%zz', '/connections', '/app.js', '/a/b/runs/10/attempts/0', '//a/b/runs/10/attempts/1']) {
+  for (const path of ['/runs/%zz', '/runs/a/b', '/connections', '/app.js', '/a/b/runs/10/attempts/0', '//a/b/runs/10/attempts/1']) {
     assert.equal(runKeyFromPath(path), null);
   }
 });

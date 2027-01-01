@@ -31,7 +31,7 @@ function directory(t) {
   return path;
 }
 
-test('bookmarked GitHub runs redirect to a reloadable path without losing the selected job or view', async t => {
+test('GitHub runs load directly at their repository path with the selected job and view', async t => {
   const path = directory(t);
   const tokenFile = join(path, 'token');
   writeFileSync(tokenFile, 'test-only-' + 'a'.repeat(48), { mode: 0o600 });
@@ -44,8 +44,8 @@ test('bookmarked GitHub runs redirect to a reloadable path without losing the se
   const old = '/runs/github%3Anix-ocaml%2Fnix-overlays%3A53184131855%3A1?repository=nix-ocaml%2Fnix-overlays&job=worker%3A2&view=activity';
   const expected = '/nix-ocaml/nix-overlays/runs/53184131855/attempts/1?job=worker%3A2&view=activity';
   const response = await fetch(collector.httpAddress + old, { redirect: 'manual' });
-  assert.equal(response.status, 302);
-  assert.equal(response.headers.get('location'), expected);
+  assert.equal(response.status, 404);
+  assert.equal(response.headers.get('location'), null);
   const page = await fetch(collector.httpAddress + expected, { redirect: 'manual' });
   assert.equal(page.status, 200);
   assert.equal(await page.text(), 'dashboard');
