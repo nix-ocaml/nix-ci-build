@@ -57,7 +57,7 @@ jobs:
 
           started = time.time()
           tool = subprocess.check_output(
-              ['nix', 'build', '--accept-flake-config', '-L', '--print-out-paths'],
+              ['nix', 'build', '--accept-flake-config', '-L', '--print-out-paths', '.#default^out'],
               text=True,
           ).strip()
           built = time.time()
