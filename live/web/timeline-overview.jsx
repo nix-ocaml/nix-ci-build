@@ -9,11 +9,13 @@ import React, {
 import { Button, Text } from "@radix-ui/themes";
 import {
   clampWindow,
+  concurrencyBuckets,
   panWindow,
   minimumSpan,
   formatTime,
   timeTicks,
 } from "./timeline-math.js";
+import { Histogram, OverviewReadout } from "./overview-histogram.jsx";
 import "./timeline-overview.css";
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -22,29 +24,18 @@ const activitySeries = [
   { key: "downloads", label: "Downloads", color: "#4a9fad" },
 ];
 
-function concurrencyPath(points, start, extent, peak) {
-  let last = 0;
-  let line = "M 0 50";
-  for (const point of points || []) {
-    const x = clamp((point.time - start) / extent, 0, 1) * 1000;
-    const y = 50 - (Math.max(0, point.value) / peak) * 44;
-    line += ` L ${x} ${50 - (last / peak) * 44} L ${x} ${y}`;
-    last = Math.max(0, point.value);
-  }
-  line += ` L 1000 ${50 - (last / peak) * 44}`;
-  return { line, area: `${line} L 1000 50 L 0 50 Z` };
-}
-
 export default function TimelineOverview({
   model,
   view,
   setWindow,
+  tracks,
   series = activitySeries,
   label = "Run overview and time window",
   compact = false,
 }) {
   const gestureHelp = useId();
   const keyboardHelp = useId();
+  const tooltipId = useId();
   const plot = useRef(null);
   const gesture = useRef(null);
   const frame = useRef(null);
@@ -53,6 +44,7 @@ export default function TimelineOverview({
   update.current = setWindow;
   const [plotWidth, setPlotWidth] = useState(800);
   const [dragging, setDragging] = useState(false);
+  const [inspection, inspect] = useState(null);
   const start = model.start;
   const end = model.end;
   const extent = Math.max(0, end - start);
@@ -64,24 +56,53 @@ export default function TimelineOverview({
   const full = !extent || span >= extent - minimum / 2;
   const percent = (time) => (extent ? ((time - start) / extent) * 100 : 0);
   const peak = Math.max(...series.map(({ key }) => model.stats[key].peak));
-  const paths = useMemo(
+  const { step, buckets } = useMemo(
     () =>
-      series.map(({ key, color }) => ({
-        key,
-        color,
-        ...concurrencyPath(
-          model.stats[key].steps,
-          start,
-          extent || 1,
-          peak || 1,
-        ),
-      })),
-    [model, series, start, extent, peak],
+      concurrencyBuckets(
+        start,
+        end,
+        plotWidth,
+        series.map(({ key }) => model.stats[key].steps),
+      ),
+    [start, end, plotWidth, model, series],
   );
+  const edge = inspection === "start" || inspection === "end";
+  // Keep the shadow under a stationary pointer as a live run grows.
+  const offset =
+    inspection === "window"
+      ? (from + to) / 2 - start
+      : typeof inspection === "number"
+        ? inspection * extent
+        : null;
+  const bucket =
+    offset !== null
+      ? buckets[Math.min(buckets.length - 1, Math.floor(offset / step))]
+      : null;
   const ticks = useMemo(
     () => timeTicks(start, end, start, plotWidth),
     [start, end, plotWidth],
   );
+  // Project the hovered interval onto the zoomed rows without rendering
+  // the full workflow or waterfall again for each pointer movement.
+  useLayoutEffect(() => {
+    const target = tracks?.current;
+    if (!target || !bucket) return;
+    const left = Math.max(from, bucket.from);
+    const right = Math.min(to, bucket.to);
+    if (left >= right) return;
+    target.style.setProperty(
+      "--overview-left",
+      `${(100 * (left - from)) / span}%`,
+    );
+    target.style.setProperty(
+      "--overview-width",
+      `${(100 * (right - left)) / span}%`,
+    );
+    return () => {
+      target.style.removeProperty("--overview-left");
+      target.style.removeProperty("--overview-width");
+    };
+  }, [tracks, bucket, from, to, span]);
   const precision = Math.max(0.001, span / 100);
   const rangeLabel = `${formatTime(from - start, precision)} → ${formatTime(to - start, precision)}`;
 
@@ -112,6 +133,7 @@ export default function TimelineOverview({
   }
   function cancelGesture() {
     const active = gesture.current;
+    inspect(null);
     gesture.current = null;
     cancelFrame();
     setDragging(false);
@@ -119,7 +141,9 @@ export default function TimelineOverview({
   }
   useEffect(() => {
     const escape = (event) => {
-      if (event.key === "Escape" && gesture.current) {
+      if (event.key !== "Escape") return;
+      inspect(null);
+      if (gesture.current) {
         event.preventDefault();
         event.stopPropagation();
         cancelGesture();
@@ -133,11 +157,11 @@ export default function TimelineOverview({
     };
   }, []);
 
+  function fractionAt(clientX, rect) {
+    return clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+  }
   function timeAt(clientX, rect) {
-    return (
-      start +
-      clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1) * extent
-    );
+    return start + fractionAt(clientX, rect) * extent;
   }
   function gestureWindow(active, clientX) {
     const time = timeAt(clientX, active.rect);
@@ -151,6 +175,7 @@ export default function TimelineOverview({
   }
   function pointerDown(event) {
     if (event.button !== 0 || !extent || gesture.current) return;
+    inspect(null);
     const rect = plot.current.getBoundingClientRect();
     const anchor = timeAt(event.clientX, rect);
     const edge = event.target.closest("[data-overview-edge]")?.dataset
@@ -178,10 +203,21 @@ export default function TimelineOverview({
   }
   function pointerMove(event) {
     const active = gesture.current;
-    if (!active || active.pointerId !== event.pointerId) return;
+    if (!active) {
+      if (event.pointerType !== "touch" && !event.buttons) {
+        const handle = event.target.closest("[data-overview-edge]");
+        inspect(
+          handle?.dataset.overviewEdge ||
+            fractionAt(event.clientX, plot.current.getBoundingClientRect()),
+        );
+      }
+      return;
+    }
+    if (active.pointerId !== event.pointerId) return;
     if (!active.moved && Math.abs(event.clientX - active.x) < 4) return;
     active.moved = true;
     setDragging(true);
+    if (active.mode === "start" || active.mode === "end") inspect(active.mode);
     queue(gestureWindow(active, event.clientX));
   }
   function pointerUp(event) {
@@ -200,11 +236,19 @@ export default function TimelineOverview({
     gesture.current = null;
     cancelFrame();
     setDragging(false);
+    inspect(
+      !next && event.pointerType === "touch"
+        ? active.mode === "start" || active.mode === "end"
+          ? active.mode
+          : fractionAt(active.x, active.rect)
+        : null,
+    );
     if (next) update.current(...next);
     if (plot.current.hasPointerCapture(event.pointerId))
       plot.current.releasePointerCapture(event.pointerId);
   }
   function reset() {
+    inspect(null);
     gesture.current = null;
     cancelFrame();
     setDragging(false);
@@ -224,6 +268,7 @@ export default function TimelineOverview({
     if (!direction && !["Home", "End"].includes(event.key)) return;
     event.preventDefault();
     event.stopPropagation();
+    inspect(edge || "window");
     const step = extent * (event.shiftKey ? 0.001 : 0.01);
     let next;
     if (edge === "start") {
@@ -278,11 +323,13 @@ export default function TimelineOverview({
               {label}
             </span>
           ))}
-          {!compact && (
-            <span className="overview-peak">
-              {peak ? `Peak: ${peak}` : "No timed builds or downloads"}
-            </span>
-          )}
+          <span className="overview-peak">
+            {peak
+              ? `Peak per ${formatTime(step)}`
+              : compact
+                ? "No timed jobs"
+                : "No timed builds or downloads"}
+          </span>
         </div>
         {compact ? (
           range
@@ -297,6 +344,15 @@ export default function TimelineOverview({
           ref={plot}
           className={`overview-plot${full ? " is-full" : ""}${dragging ? " is-dragging" : ""}`}
           data-testid="overview-plot"
+          onFocus={(event) => {
+            if (event.target.matches(":focus-visible"))
+              inspect(event.target.dataset.overviewEdge || "window");
+          }}
+          onBlur={() => inspect(null)}
+          onPointerLeave={(event) => {
+            if (!gesture.current && event.pointerType !== "touch")
+              inspect(null);
+          }}
           onPointerDown={pointerDown}
           onPointerMove={pointerMove}
           onPointerUp={pointerUp}
@@ -309,35 +365,12 @@ export default function TimelineOverview({
             reset();
           }}
         >
-          <svg
-            viewBox="0 0 1000 54"
-            preserveAspectRatio="none"
-            role="img"
-            aria-label={`Concurrency across the full run: ${series.map(({ label, key }) => `${label} (peak ${model.stats[key].peak})`).join(", ")}`}
-          >
-            {[18, 34, 50].map((y) => (
-              <line
-                key={y}
-                x1="0"
-                x2="1000"
-                y1={y}
-                y2={y}
-                className="overview-gridline"
-              />
-            ))}
-            {paths.map((path) => (
-              <g key={path.key}>
-                <path d={path.area} fill={path.color} fillOpacity="0.16" />
-                <path
-                  d={path.line}
-                  fill="none"
-                  stroke={path.color}
-                  strokeWidth="1.2"
-                  vectorEffect="non-scaling-stroke"
-                />
-              </g>
-            ))}
-          </svg>
+          <Histogram
+            model={model}
+            series={series}
+            buckets={buckets}
+            width={plotWidth}
+          />
           <div
             className="overview-shade overview-shade-start"
             style={{ width: `${percent(from)}%` }}
@@ -364,7 +397,7 @@ export default function TimelineOverview({
               aria-valuemax={Math.max(0, extent - span)}
               aria-valuenow={from - start}
               aria-valuetext={`${rangeLabel}, ${formatTime(span, precision)} wide`}
-              aria-describedby={`${gestureHelp} ${keyboardHelp}`}
+              aria-describedby={`${gestureHelp} ${keyboardHelp}${bucket ? " " + tooltipId : ""}`}
               onKeyDown={(event) => keyboard(event)}
             />
             <div
@@ -378,7 +411,11 @@ export default function TimelineOverview({
               aria-valuemax={Math.max(0, to - start - minimum)}
               aria-valuenow={from - start}
               aria-valuetext={`${formatTime(from - start, precision)} into run`}
-              aria-describedby={keyboardHelp}
+              aria-describedby={
+                inspection === "start"
+                  ? `${keyboardHelp} ${tooltipId}`
+                  : keyboardHelp
+              }
               onKeyDown={(event) => keyboard(event, "start")}
             >
               <span aria-hidden="true" />
@@ -394,12 +431,27 @@ export default function TimelineOverview({
               aria-valuemax={extent}
               aria-valuenow={to - start}
               aria-valuetext={`${formatTime(to - start, precision)} into run`}
-              aria-describedby={keyboardHelp}
+              aria-describedby={
+                inspection === "end"
+                  ? `${keyboardHelp} ${tooltipId}`
+                  : keyboardHelp
+              }
               onKeyDown={(event) => keyboard(event, "end")}
             >
               <span aria-hidden="true" />
             </div>
           </div>
+          {extent > 0 && (bucket || edge) && (
+            <OverviewReadout
+              id={tooltipId}
+              series={series}
+              model={model}
+              width={plotWidth}
+              bucket={bucket}
+              edge={inspection === "start" ? "From" : "To"}
+              time={bucket?.from ?? (inspection === "start" ? from : to)}
+            />
+          )}
         </div>
         <div className="overview-scale" aria-hidden="true">
           {ticks.map((tick) => (

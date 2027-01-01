@@ -247,6 +247,17 @@ test(
       const read = async (handle) =>
         Number(await handle.getAttribute("aria-valuenow"));
       const plot = timeline.locator(".overview-plot");
+      const hoverAt = async (plot, fraction) => {
+        const box = await plot.boundingBox();
+        await page.mouse.move(
+          box.x + box.width * fraction,
+          box.y + box.height / 2,
+        );
+      };
+      const shadowWidth = (track) =>
+        track
+          .first()
+          .evaluate((el) => parseFloat(getComputedStyle(el, "::after").width));
       const drag = async (handle, fraction) => {
         const box = await handle.boundingBox();
         const width = (await plot.boundingBox()).width;
@@ -258,6 +269,29 @@ test(
         await page.mouse.up();
       };
       await left.waitFor();
+      const tooltip = timeline.getByRole("tooltip");
+      const axis = timeline.locator(".pt-axis .pt-track");
+      await hoverAt(plot, 0.1);
+      await tooltip.waitFor();
+      assert.match(await tooltip.innerText(), /Running jobs\s+1/);
+      assert.match(await tooltip.innerText(), /UTC/);
+      const firstTime = await tooltip.locator("time").getAttribute("datetime");
+      const bucket = await tooltip.locator(".overview-shadow").boundingBox();
+      assert.ok(bucket.width > 0);
+      assert.ok((await shadowWidth(axis)) > 0);
+      await page.mouse.move(bucket.x + bucket.width / 2, bucket.y + 5);
+      assert.equal(
+        await tooltip.locator("time").getAttribute("datetime"),
+        firstTime,
+      );
+      await hoverAt(plot, 0.7);
+      assert.notEqual(
+        await tooltip.locator("time").getAttribute("datetime"),
+        firstTime,
+      );
+      await page.keyboard.press("Escape");
+      await tooltip.waitFor({ state: "hidden" });
+      assert.equal(await shadowWidth(axis), 0);
       assert.equal(await read(left), 0);
       const full = await read(right);
       await drag(left, 0.2);
@@ -266,6 +300,11 @@ test(
         (await read(left)) > full * 0.15 && (await read(right)) < full * 0.65,
       );
       const span = (await read(right)) - (await read(left));
+      await hoverAt(plot, 0.05);
+      await tooltip.waitFor();
+      assert.equal(await shadowWidth(axis), 0, "outside the zoomed range");
+      await hoverAt(plot, 0.4);
+      assert.ok((await shadowWidth(axis)) > 0);
       await drag(window, 0.25);
       assert.ok((await read(left)) > full * 0.4);
       assert.ok(
@@ -286,8 +325,17 @@ test(
       const packageStart = packageOverview.getByRole("slider", {
         name: "Time window start",
       });
+      await hoverAt(packageOverview.locator(".overview-plot"), 0.65);
+      const packageTip = packageOverview.getByRole("tooltip");
+      await packageTip.waitFor();
+      assert.match(await packageTip.innerText(), /Builds\s+1/);
+      assert.ok((await shadowWidth(page.locator(".wf-chart"))) > 0);
+      await page.locator(".job-detail-heading").hover();
+      await packageTip.waitFor({ state: "hidden" });
+      assert.equal(await shadowWidth(page.locator(".wf-chart")), 0);
       await packageStart.press("ArrowRight");
       assert.ok((await read(packageStart)) > 0);
+      assert.match(await packageTip.innerText(), /From/);
       await packageOverview.getByRole("button", { name: "Full run" }).click();
       assert.equal(await read(packageStart), 0);
       await page.getByRole("tab", { name: /Pipeline/ }).click();
@@ -484,6 +532,14 @@ test(
       for (const width of [390, 320]) {
         await page.setViewportSize({ width, height: 900 });
         await page.waitForTimeout(80);
+        await plot.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        for (const fraction of [0.005, 0.995]) {
+          await hoverAt(plot, fraction);
+          await tooltip.locator(".overview-shadow").waitFor();
+          const tag = await tooltip.locator("time").boundingBox();
+          assert.ok(tag.x >= 0 && tag.x + tag.width <= width);
+        }
+        await page.keyboard.press("Escape");
         const buttons = await page
           .locator(".header-actions button:visible")
           .evaluateAll((items) =>

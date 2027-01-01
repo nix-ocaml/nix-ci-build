@@ -1664,6 +1664,7 @@ function JobDetail({ job, jobs, run, activities, now, select, close, paused }) {
 }
 
 function ActivityExplorer({ job, run, activities, now, paused }) {
+  const chart = useRef(null);
   const model = useMemo(
     () => activityModel(activities, job, run, now),
     [activities, job, run, now],
@@ -1889,6 +1890,7 @@ function ActivityExplorer({ job, run, activities, now, paused }) {
         )}
         <div
           className="activity-chart"
+          ref={chart}
           style={{
             "--live-waterfall-height": `${Math.min(480, Math.max(180, rows.length * (view.density === "compact" ? 28 : 38) + 30))}px`,
           }}
@@ -1900,6 +1902,7 @@ function ActivityExplorer({ job, run, activities, now, paused }) {
                   model={model}
                   view={resolvedView}
                   setWindow={setWindow}
+                  tracks={chart}
                 />
               )}
               <div className="waterfall-toolbar">

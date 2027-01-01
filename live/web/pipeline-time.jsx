@@ -6,7 +6,7 @@ import TimelineOverview from "./timeline-overview.jsx";
 import "./pipeline-time.css";
 
 const jobSeries = [
-  { key: "running", label: "Running jobs", color: "var(--accent-9)" },
+  { key: "running", label: "Running jobs", color: "#58a9d1" },
   { key: "queued", label: "Queued jobs", color: categories.queue[1] },
 ];
 
@@ -83,6 +83,7 @@ export default function PipelineTime({ payload, now, inspect }) {
   const [hover, setHover] = useState(null);
   const [drag, setDrag] = useState(null);
   const axis = useRef(null);
+  const tracks = useRef(null);
   const [width, setWidth] = useState(600);
   const visible = rows.length > 0 && end > start;
   useEffect(() => {
@@ -193,6 +194,7 @@ export default function PipelineTime({ payload, now, inspect }) {
         series={jobSeries}
         view={{ from, to }}
         setWindow={setWindow}
+        tracks={tracks}
       />
       <div className="pt-legend">
         {Object.entries(categories)
@@ -206,7 +208,11 @@ export default function PipelineTime({ payload, now, inspect }) {
             </span>
           ))}
       </div>
-      <div className="pt-scroll" onMouseLeave={() => !drag && setHover(null)}>
+      <div
+        ref={tracks}
+        className="pt-scroll"
+        onMouseLeave={() => !drag && setHover(null)}
+      >
         <div className="pt-row pt-axis" onDoubleClick={close}>
           <span>Job</span>
           <div ref={axis} className="pt-track">
