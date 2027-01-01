@@ -301,8 +301,14 @@ return a nonzero exit status.
 
 ```sh
 nix develop -c dune runtest
+nix develop -c dune build @runtest-github
 nix build -L
 ```
+
+The default suite runs entirely in OCaml. The separate `@runtest-github`
+alias exercises the production `ci/github.py` adapter through its CLI with
+the runner's Python 3 and temporary stand-ins for Nix and the builder.
+Both suites run on every pull request.
 
 The OCaml integration tests run the CLI with a private `PATH` containing
 stand-ins for `nix`, `nix-store`, and `nix-eval-jobs`. They run offline

@@ -8,7 +8,9 @@ on:
       - 'bin/**'
       - 'lib/**'
       - 'test/shared-plan-fixture/**'
-      - 'test/shared_plan*'
+      - 'test/shared_*.ml'
+      - 'test/test_support.ml'
+      - 'test/dune'
       - 'flake.nix'
       - 'flake.lock'
       - 'dune-project'
@@ -91,17 +93,22 @@ jobs:
           overwrite: true
           compression-level: 0
           retention-days: 7
+      - name: Compile the real Nix scenarios
+        run: |
+          nix develop -c dune build \
+            test/shared_plan_real.exe test/shared_runner_real.exe test/shared_cancel_real.exe \
+            test/shared_demo.exe
       - name: Test isolated workers with delayed and missing cache archives
         run: |
-          python3 -B test/shared_plan_real.py ./result/bin/nix-ci-build \
+          _build/default/test/shared_plan_real.exe ./result/bin/nix-ci-build \
             --directory "$RUNNER_TEMP/cache-handoff-smoke"
       - name: Exercise provider-neutral local execution
         run: |
-          python3 -B test/shared_runner_real.py ./result/bin/nix-ci-build \
+          _build/default/test/shared_runner_real.exe ./result/bin/nix-ci-build \
             --directory "$RUNNER_TEMP/local-execution-smoke"
       - name: Verify cancellation stops active work
         run: |
-          python3 -B test/shared_cancel_real.py ./result/bin/nix-ci-build \
+          _build/default/test/shared_cancel_real.exe ./result/bin/nix-ci-build \
             --directory "$RUNNER_TEMP/local-cancellation-smoke"
       - name: Upload local execution evidence
         if: always()
@@ -124,29 +131,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Prepare the fixture package sets
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import shutil
-
-          fixture = Path(os.environ['RUNNER_TEMP']) / 'shared-plan-fixture'
-          fixture.mkdir()
-          shutil.copy('test/shared-plan-fixture/flake.nix', fixture / 'flake.nix')
-          ledger = str(Path(os.environ['LEDGER_DIR']) / 'builders.log')
-          (fixture / 'settings.nix').write_text(
-              '{ system = "x86_64-linux"; ledger = ' + json.dumps(ledger) + '; }\n'
-          )
-          config = {
-              'sets': [
-                  {'id': name, 'flake': f'path:{fixture}#{name}'}
-                  for name in ['native', 'cross']
-              ],
-              'runners': {'x86_64-linux': 'ubuntu-latest'},
-          }
-          Path('demo-sets.json').write_text(json.dumps(config))
-          PY
+        run: _build/default/test/shared_demo.exe prepare
       - name: Plan both sets and export the derivations
         id: plan
         env:
@@ -160,6 +145,7 @@ jobs:
           ./result/bin/nix-ci-build \
             --plan-sets demo-sets.json \
             --report-dir plan
+          _build/default/test/shared_demo.exe ledgers plan
       - name: Publish the plan summary
         if: always()
         run: |
@@ -257,21 +243,11 @@ jobs:
             --copy-to "file://$PWD/cache" \
             --report-dir report
       - name: Verify which builders ran
-        run: |
-          python3 - <<'PY'
-          from collections import Counter
-          import json
-          import os
-          from pathlib import Path
-
-          manifest = json.loads(Path('plan/execution-plan.json').read_text())
-          group = next(g for g in manifest['plan']['groups'] if g['id'] == os.environ['GROUP_ID'])
-          expected = Counter(manifest['graph'][drv]['name'] for drv in group['members'])
-          observed = Counter((Path(os.environ['LEDGER_DIR']) / 'builders.log').read_text().splitlines())
-          assert observed == expected, (observed, expected)
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write('\nVerified builders: ' + ', '.join(sorted(observed)) + '.\n')
-          PY
+        run: &verify-ledger |
+          LC_ALL=C sort "$LEDGER_DIR/builders.log" > report/observed
+          diff -u "plan/expected-builders/$GROUP_ID" report/observed
+          printf '\nVerified builders\n\n' >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/- /' report/observed >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve the builder ledger
         if: always()
         run: |
@@ -387,22 +363,7 @@ jobs:
             --copy-to "file://$PWD/cache" \
             --report-dir report
       - name: Verify the shared tool was imported
-        run: |
-          python3 - <<'PY'
-          from collections import Counter
-          import json
-          import os
-          from pathlib import Path
-
-          manifest = json.loads(Path('plan/execution-plan.json').read_text())
-          group = next(g for g in manifest['plan']['groups'] if g['id'] == os.environ['GROUP_ID'])
-          expected = Counter(manifest['graph'][drv]['name'] for drv in group['members'])
-          observed = Counter((Path(os.environ['LEDGER_DIR']) / 'builders.log').read_text().splitlines())
-          assert observed == expected, (observed, expected)
-          assert 'opaque-shared-tool' not in observed, observed
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write('\nVerified shared tool import; builders: ' + ', '.join(sorted(observed)) + '.\n')
-          PY
+        run: *verify-ledger
       - name: Preserve the builder ledger
         if: always()
         run: |

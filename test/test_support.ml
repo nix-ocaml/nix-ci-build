@@ -109,14 +109,20 @@ let environment ~unset vars =
   let inherited = Array.to_list (Unix.environment ()) |> List.filter keep in
   Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) vars @ inherited)
 
-let exec_logged ~env ~log = function
+let exec_logged ?stderr ~env ~log = function
   | [] -> invalid_arg "empty command"
   | program :: _ as args ->
-    let fd =
-      Unix.openfile log [ O_CREAT; O_WRONLY; O_TRUNC; O_CLOEXEC ] 0o600
+    let redirect path fd =
+      let out =
+        Unix.openfile path [ O_CREAT; O_WRONLY; O_TRUNC; O_CLOEXEC ] 0o600
+      in
+      Unix.dup2 out fd;
+      Unix.close out
     in
-    Unix.dup2 fd Unix.stdout;
-    Unix.dup2 fd Unix.stderr;
+    redirect log Unix.stdout;
+    (match stderr with
+    | None -> Unix.dup2 Unix.stdout Unix.stderr
+    | Some path -> redirect path Unix.stderr);
     Unix.execvpe program (Array.of_list args) env
 
 type process =
@@ -155,10 +161,11 @@ let terminate process =
   if poll process = None
   then (
     kill_group Sys.sigterm;
-    try ignore (until ~timeout:5. "termination" (fun () -> poll process)) with
-    | Failure _ ->
-      kill_group Sys.sigkill;
-      ignore (Unix.waitpid [] process.pid))
+    (try ignore (until ~timeout:5. "termination" (fun () -> poll process)) with
+    | Failure _ -> ());
+    (* A timed-out command may exit before its own children do. *)
+    kill_group Sys.sigkill;
+    if process.status = None then ignore (Unix.waitpid [] process.pid))
 
 (* A separate session lets us send test signals to just the CLI, but clean up
    the entire group if a live assertion raises or a deadline expires. *)

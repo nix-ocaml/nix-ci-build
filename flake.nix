@@ -51,14 +51,13 @@
                 root = ./.;
                 fileset = fs.unions [
                   ./bin
-                  ./ci
                   ./lib
                   ./test
                   ./dune-project
                   ./nix-ci-build.opam
                 ];
               };
-            nativeBuildInputs = [ makeWrapper pkgs.python3 ];
+            nativeBuildInputs = [ makeWrapper ];
             doCheck = true;
             buildInputs = [ nix-eval-jobs ];
             propagatedBuildInputs = with ocamlPackages; [

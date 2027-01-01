@@ -23,7 +23,7 @@ jobs:
       if: ${{ !cancelled() }}
       env:
         NIX_CI_TEST_REPORTS: ${{ github.workspace }}/test-reports
-      run: nix develop -c dune runtest --force
+      run: nix develop -c dune build @runtest @runtest-github --force
     - name: "Upload test reports"
       id: reports
       if: always()

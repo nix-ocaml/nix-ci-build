@@ -5,7 +5,11 @@ on:
   pull_request:
     paths:
       - '.github/workflows/shared-plan-benchmark.yml'
-      - 'test/shared_plan_benchmark.py'
+      - 'test/shared_plan_benchmark.ml'
+      - 'test/benchmark_guard.ml'
+      - 'test/shared_fixture.ml'
+      - 'test/test_support.ml'
+      - 'test/dune'
 
 permissions:
   contents: read
@@ -43,13 +47,13 @@ jobs:
           }, indent=2) + '\n')
           PY
       - name: Check bounded-work guards
-        run: python3 -B test/shared_plan_benchmark.py --self-test
+        run: nix develop -c dune exec test/shared_plan_benchmark.exe -- --self-test
       - name: Compare independent and coordinated workers
         # Root is used only for this experiment's Linux chroot stores under
         # /tmp. The harness never deletes paths from the ordinary store.
         run: |
-          sudo env "PATH=$PATH" "$(command -v python3)" -B \
-            test/shared_plan_benchmark.py "$PWD/result/bin/nix-ci-build" \
+          sudo env "PATH=$PATH" "$PWD/_build/default/test/shared_plan_benchmark.exe" \
+            "$PWD/result/bin/nix-ci-build" \
             --directory "$PWD/benchmark"
       - name: Publish measured results
         if: always()
