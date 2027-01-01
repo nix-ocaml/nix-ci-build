@@ -82,30 +82,17 @@ function timeStep(target) {
   );
 }
 
-// Each column covers [from, to). Walk the ordered steps once so work that
-// begins and finishes between two screen pixels is still represented.
-export function concurrencyBuckets(start, end, width, series) {
-  const span = end - start;
-  const step = timeStep(span / Math.max(1, Math.floor(width / 8)));
-  const cursors = series.map(() => ({ index: 0, value: 0 }));
-  const buckets = [];
-  for (let i = 0; start + i * step < end; i++) {
-    const from = start + i * step;
-    const to = Math.min(end, start + (i + 1) * step);
-    const peaks = series.map((points, j) => {
-      const cursor = cursors[j];
-      while (points[cursor.index]?.time <= from)
-        cursor.value = points[cursor.index++].value;
-      let peak = cursor.value;
-      while (points[cursor.index]?.time < to) {
-        cursor.value = points[cursor.index++].value;
-        peak = Math.max(peak, cursor.value);
-      }
-      return peak;
-    });
-    buckets.push({ from, to, peaks });
+// Steps are ordered by event time. A change at t applies at t, so a job
+// contributes over [start, end), even when several jobs change at once.
+export function concurrencyAt(steps, time) {
+  let lo = 0,
+    hi = steps.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (steps[mid].time <= time) lo = mid + 1;
+    else hi = mid;
   }
-  return { step, buckets };
+  return lo === 0 ? 0 : steps[lo - 1].value;
 }
 
 export function timeTicks(from, to, start, plotWidth) {

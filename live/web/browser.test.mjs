@@ -117,6 +117,7 @@ test(
         status: "completed",
         conclusion: "failure",
         runnerName: "ubuntu-24.04",
+        createdAt: (now - 82) * 1000,
         startedAt: (now - 60) * 1000,
         completedAt: (now - 10) * 1000,
         steps: [
@@ -276,19 +277,27 @@ test(
       assert.match(await tooltip.innerText(), /Running jobs\s+1/);
       assert.match(await tooltip.innerText(), /UTC/);
       const firstTime = await tooltip.locator("time").getAttribute("datetime");
-      const bucket = await tooltip.locator(".overview-shadow").boundingBox();
-      assert.ok(bucket.width > 0);
+      const crosshair = await tooltip.locator(".overview-shadow").boundingBox();
+      assert.ok(crosshair.width > 0);
       assert.ok((await shadowWidth(axis)) > 0);
-      await page.mouse.move(bucket.x + bucket.width / 2, bucket.y + 5);
-      assert.equal(
-        await tooltip.locator("time").getAttribute("datetime"),
-        firstTime,
+      // The cursor follows small movements even on a flat stretch.
+      await page.mouse.move(
+        crosshair.x + crosshair.width / 2 + 2,
+        crosshair.y + 5,
       );
+      const nextTime = await tooltip.locator("time").getAttribute("datetime");
+      assert.ok(Date.parse(nextTime) > Date.parse(firstTime));
+      assert.match(await tooltip.innerText(), /Queued jobs\s+0/);
+      // The one-second gap between planning and shared work stays empty.
+      await hoverAt(plot, 20.5 / (await read(right)));
+      assert.match(await tooltip.innerText(), /Running jobs\s+0/);
+      assert.equal(await tooltip.locator(".overview-point").count(), 0);
+      await hoverAt(plot, 0.4);
+      assert.match(await tooltip.innerText(), /Running jobs\s+1/);
+      assert.match(await tooltip.innerText(), /Queued jobs\s+1/);
       await hoverAt(plot, 0.7);
-      assert.notEqual(
-        await tooltip.locator("time").getAttribute("datetime"),
-        firstTime,
-      );
+      assert.match(await tooltip.innerText(), /Running jobs\s+2/);
+      assert.match(await tooltip.innerText(), /Queued jobs\s+0/);
       await page.keyboard.press("Escape");
       await tooltip.waitFor({ state: "hidden" });
       assert.equal(await shadowWidth(axis), 0);
@@ -325,10 +334,15 @@ test(
       const packageStart = packageOverview.getByRole("slider", {
         name: "Time window start",
       });
-      await hoverAt(packageOverview.locator(".overview-plot"), 0.65);
+      const packagePlot = packageOverview.locator(".overview-plot");
+      await hoverAt(packagePlot, 0.1);
       const packageTip = packageOverview.getByRole("tooltip");
       await packageTip.waitFor();
+      assert.match(await packageTip.innerText(), /Builds\s+0/);
+      assert.match(await packageTip.innerText(), /Downloads\s+1/);
+      await hoverAt(packagePlot, 0.65);
       assert.match(await packageTip.innerText(), /Builds\s+1/);
+      assert.match(await packageTip.innerText(), /Downloads\s+0/);
       assert.ok((await shadowWidth(page.locator(".wf-chart"))) > 0);
       await page.locator(".job-detail-heading").hover();
       await packageTip.waitFor({ state: "hidden" });

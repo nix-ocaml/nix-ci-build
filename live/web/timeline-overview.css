@@ -69,12 +69,13 @@
   height: 100%;
   pointer-events: none;
 }
-.timeline-overview .overview-plot rect {
-  fill-opacity: 0.64;
-  shape-rendering: crispEdges;
+.timeline-overview .overview-area {
+  fill-opacity: 0.26;
+  stroke-width: 1.6;
+  stroke-linejoin: round;
 }
-.timeline-overview .overview-plot:hover rect {
-  fill-opacity: 0.72;
+.timeline-overview .overview-plot:hover .overview-area {
+  fill-opacity: 0.33;
 }
 .timeline-overview .overview-gridline {
   stroke: var(--ui-border);
@@ -193,7 +194,7 @@
   left: 0;
 }
 
-/* The shadow, leader and axis caret all follow the same interval. */
+/* The shadow, leader and axis caret all follow the same instant. */
 .overview-readout {
   --ink: #323644;
   position: absolute;
@@ -207,12 +208,7 @@
 .dark .overview-readout {
   --ink: #383e52;
 }
-.overview-shadow {
-  position: absolute;
-  inset-block: 0;
-  background: var(--slate-a5);
-  box-shadow: 0 1px var(--accent-10);
-}
+.overview-shadow,
 .pt-track::after,
 .wf-ruler::after,
 .wf-chart::after {
@@ -221,11 +217,29 @@
   pointer-events: none;
   inset-block: 0;
   left: var(--overview-left, 0);
-  width: var(--overview-width, 0);
-  background: var(--slate-a4);
-  box-shadow:
-    inset 1px 0 var(--slate-a5),
-    inset -1px 0 var(--slate-a5);
+  width: var(--overview-width, 0px);
+  transform: translateX(-50%);
+  background: linear-gradient(
+    to right,
+    var(--slate-a4) 4px,
+    var(--slate-a10) 4px 5px,
+    var(--slate-a4) 5px
+  );
+}
+.overview-shadow {
+  left: var(--cursor);
+  width: 9px;
+}
+.overview-point {
+  position: absolute;
+  left: var(--cursor);
+  transform: translate(-50%, 50%);
+  border-radius: 50%;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--ui-background);
+  box-shadow: 0 1px 3px #0003;
+  z-index: 1;
 }
 .overview-callout {
   --direction: 1;
@@ -366,7 +380,7 @@
   .timeline-overview .overview-legend {
     gap: 8px;
   }
-  .timeline-overview .overview-legend > .overview-peak {
+  .timeline-overview .overview-peak {
     display: none;
   }
   .timeline-overview .overview-footer {

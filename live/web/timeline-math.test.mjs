@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   clampWindow,
-  concurrencyBuckets,
+  concurrencyAt,
   zoomWindow,
   panWindow,
   timeTicks,
@@ -12,31 +12,22 @@ import {
 const close = (a, b, tolerance = 0.000002) =>
   assert.ok(Math.abs(a - b) < tolerance, `${a} ≈ ${b}`);
 
-test("overview peaks keep short jobs, respect interval edges, and clip the final column", () => {
-  const { step, buckets } = concurrencyBuckets(100, 103.5, 32, [
-    [
-      { time: 99, value: 1 },
-      { time: 101, value: 0 },
-      { time: 102.003, value: 2 },
-      { time: 102.004, value: 0 },
-    ],
-    [
-      { time: 101, value: 3 },
-      { time: 103.5, value: 0 },
-    ],
-  ]);
-  assert.equal(step, 1);
-  assert.deepEqual(
-    buckets.map((b) => b.peaks),
-    [
-      [1, 0],
-      [0, 3],
-      [2, 3],
-      [0, 3],
-    ],
-  );
-  assert.equal(buckets.at(-1).to, 103.5);
-  assert.equal(concurrencyBuckets(100, 100, 400, [[]]).buckets.length, 0);
+test("concurrency follows exact transitions, including a one-millisecond burst", () => {
+  const steps = [
+    { time: 100, value: 1 },
+    { time: 101, value: 0 },
+    { time: 102.003, value: 2 },
+    { time: 102.004, value: 0 },
+  ];
+  assert.equal(concurrencyAt([], 100), 0);
+  assert.equal(concurrencyAt(steps, 99), 0);
+  assert.equal(concurrencyAt(steps, 100), 1);
+  assert.equal(concurrencyAt(steps, 100.999), 1);
+  assert.equal(concurrencyAt(steps, 101), 0);
+  assert.equal(concurrencyAt(steps, 102.0029), 0);
+  assert.equal(concurrencyAt(steps, 102.003), 2);
+  assert.equal(concurrencyAt(steps, 102.0039), 2);
+  assert.equal(concurrencyAt(steps, 102.004), 0);
 });
 
 test("pointer-anchored zoom preserves the time under the pointer", () => {

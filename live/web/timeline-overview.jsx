@@ -9,13 +9,12 @@ import React, {
 import { Button, Text } from "@radix-ui/themes";
 import {
   clampWindow,
-  concurrencyBuckets,
   panWindow,
   minimumSpan,
   formatTime,
   timeTicks,
 } from "./timeline-math.js";
-import { Histogram, OverviewReadout } from "./overview-histogram.jsx";
+import { ConcurrencyChart, OverviewReadout } from "./concurrency-chart.jsx";
 import "./timeline-overview.css";
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -56,53 +55,35 @@ export default function TimelineOverview({
   const full = !extent || span >= extent - minimum / 2;
   const percent = (time) => (extent ? ((time - start) / extent) * 100 : 0);
   const peak = Math.max(...series.map(({ key }) => model.stats[key].peak));
-  const { step, buckets } = useMemo(
-    () =>
-      concurrencyBuckets(
-        start,
-        end,
-        plotWidth,
-        series.map(({ key }) => model.stats[key].steps),
-      ),
-    [start, end, plotWidth, model, series],
-  );
-  const edge = inspection === "start" || inspection === "end";
-  // Keep the shadow under a stationary pointer as a live run grows.
-  const offset =
+  // Keep the crosshair under the pointer as the run grows. Handle readouts
+  // show the selected endpoints.
+  const cursor =
     inspection === "window"
-      ? (from + to) / 2 - start
+      ? (from + to) / 2
       : typeof inspection === "number"
-        ? inspection * extent
+        ? start + inspection * extent
         : null;
-  const bucket =
-    offset !== null
-      ? buckets[Math.min(buckets.length - 1, Math.floor(offset / step))]
-      : null;
+  const edge =
+    inspection === "start" ? "From" : inspection === "end" ? "To" : null;
   const ticks = useMemo(
     () => timeTicks(start, end, start, plotWidth),
     [start, end, plotWidth],
   );
-  // Project the hovered interval onto the zoomed rows without rendering
-  // the full workflow or waterfall again for each pointer movement.
+  // Project one instant onto every visible row without re-rendering the table.
   useLayoutEffect(() => {
     const target = tracks?.current;
-    if (!target || !bucket) return;
-    const left = Math.max(from, bucket.from);
-    const right = Math.min(to, bucket.to);
-    if (left >= right) return;
+    if (!target || cursor === null || cursor < from || cursor > to || !span)
+      return;
     target.style.setProperty(
       "--overview-left",
-      `${(100 * (left - from)) / span}%`,
+      `${(100 * (cursor - from)) / span}%`,
     );
-    target.style.setProperty(
-      "--overview-width",
-      `${(100 * (right - left)) / span}%`,
-    );
+    target.style.setProperty("--overview-width", "9px");
     return () => {
       target.style.removeProperty("--overview-left");
       target.style.removeProperty("--overview-width");
     };
-  }, [tracks, bucket, from, to, span]);
+  }, [tracks, cursor, from, to, span]);
   const precision = Math.max(0.001, span / 100);
   const rangeLabel = `${formatTime(from - start, precision)} → ${formatTime(to - start, precision)}`;
 
@@ -321,15 +302,11 @@ export default function TimelineOverview({
             <span key={key}>
               <i style={{ background: color }} />
               {label}
+              <span className="overview-peak">
+                peak {model.stats[key].peak}
+              </span>
             </span>
           ))}
-          <span className="overview-peak">
-            {peak
-              ? `Peak per ${formatTime(step)}`
-              : compact
-                ? "No timed jobs"
-                : "No timed builds or downloads"}
-          </span>
         </div>
         {compact ? (
           range
@@ -365,12 +342,7 @@ export default function TimelineOverview({
             reset();
           }}
         >
-          <Histogram
-            model={model}
-            series={series}
-            buckets={buckets}
-            width={plotWidth}
-          />
+          <ConcurrencyChart model={model} series={series} peak={peak} />
           <div
             className="overview-shade overview-shade-start"
             style={{ width: `${percent(from)}%` }}
@@ -397,7 +369,7 @@ export default function TimelineOverview({
               aria-valuemax={Math.max(0, extent - span)}
               aria-valuenow={from - start}
               aria-valuetext={`${rangeLabel}, ${formatTime(span, precision)} wide`}
-              aria-describedby={`${gestureHelp} ${keyboardHelp}${bucket ? " " + tooltipId : ""}`}
+              aria-describedby={`${gestureHelp} ${keyboardHelp}${cursor !== null ? " " + tooltipId : ""}`}
               onKeyDown={(event) => keyboard(event)}
             />
             <div
@@ -441,15 +413,15 @@ export default function TimelineOverview({
               <span aria-hidden="true" />
             </div>
           </div>
-          {extent > 0 && (bucket || edge) && (
+          {extent > 0 && (cursor !== null || edge) && (
             <OverviewReadout
               id={tooltipId}
               series={series}
               model={model}
               width={plotWidth}
-              bucket={bucket}
-              edge={inspection === "start" ? "From" : "To"}
-              time={bucket?.from ?? (inspection === "start" ? from : to)}
+              peak={peak}
+              edge={edge}
+              time={cursor ?? (inspection === "start" ? from : to)}
             />
           )}
         </div>
