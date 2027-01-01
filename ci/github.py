@@ -288,9 +288,18 @@ def validate_plan(manifest, config, allowed):
     maximum = config["limits"].get("maxBuilds")
     require(maximum is None or len(members) <= maximum, "plan exceeds limits.maxBuilds")
     graph = manifest["graph"]
-    owned_outputs = {path for drv in members for path in graph[drv]["outputs"].values() if path}
-    boundary = {path for group in groups for path in group["requiredPaths"]} - owned_outputs
-    require(boundary <= set(manifest["cachedPaths"]), "plan boundary is not available in the read caches")
+    owners = {path: group["id"] for group in groups for drv in group["members"]
+              for path in graph[drv]["outputs"].values() if path}
+    cached = set(manifest["cachedPaths"])
+    boundary = set()
+    for group in groups:
+        for path in group["requiredPaths"]:
+            # One worker can need a cached out while another owns a missing dev.
+            if path in cached:
+                boundary.add(path)
+            else:
+                require(owners.get(path) in group["needs"],
+                        "plan boundary has no cache hit or prerequisite owner for " + path)
     return {"ownedDerivations": sorted(members), "cachedBoundaryPaths": sorted(boundary),
             "sharedGroups": sum(group["kind"] == "shared" for group in groups),
             "packageGroups": sum(group["kind"] == "package" for group in groups),
@@ -322,14 +331,20 @@ def boundary_closure(paths, caches):
 def matrices(manifest, config, system):
     require(SYSTEM.fullmatch(system), "invalid planner host system")
     groups = manifest["plan"]["groups"]
-    shared, packages = [], []
+    shared, independent, packages = [], [], []
     for group in groups:
         row = {"group": group["id"], "system": group["system"],
                "runner": config["runners"][group["system"]], "consumers": group["consumers"]}
-        (shared if group["kind"] == "shared" else packages).append(row)
+        if group["kind"] == "shared":
+            shared.append(row)
+        elif group["needs"]:
+            packages.append(row)
+        else:
+            independent.append(row)
     bootstrap = [{"system": host, "runner": config["runners"][host]}
                  for host in sorted({group["system"] for group in groups} - {system})]
     return {"shared": {"include": shared}, "packages": {"include": packages},
+            "independent": {"include": independent}, "has-independent": bool(independent),
             "bootstrap": {"include": bootstrap}, "has-shared": bool(shared),
             "has-packages": bool(packages), "has-bootstrap": bool(bootstrap)}
 

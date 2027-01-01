@@ -131,9 +131,13 @@ report from its job summary. The artifact includes the HTML report, original
 worker attempts, configuration, guard results, and planning evidence. Builder
 bootstrap and import timings are retained separately from package builds.
 
-Independent work continues after a prerequisite failure, but each worker must
-import its own required published outputs before building. Failed publication
-remains a build failure. Missing or failed worker reports make the combined
+Package groups without prerequisites start alongside the shared matrix. Groups
+that depend on a producer wait for the shared matrix to finish. Each worker
+checks its own inputs, so unrelated work can still finish after a failed job.
+The producer verifies shared archives through the configured read caches.
+Workers retry incomplete cache transfers and try other configured read caches
+before failing. A failed publication still fails the workflow.
+Missing or failed worker reports make the combined
 report job fail; rendering a report does not convert a failed build into a
 successful workflow. Empty plans are successful. When earlier worker artifacts
 remain available, retries include those attempts in the same report. Re-running

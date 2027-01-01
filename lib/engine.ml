@@ -155,6 +155,7 @@ type state =
   ; candidate_queue : string option Eio.Stream.t
   ; attribution : (string, string list) Hashtbl.t
   ; output_producers : (string, string) Hashtbl.t
+  ; planned_downloads : (string, unit) Hashtbl.t
   ; mutable graph : Plan.t
   ; mutable roots : Plan.edge list
   ; mutable context : (string * Yojson.Safe.t) list
@@ -650,6 +651,13 @@ let make_plan t process_mgr stores =
     Plan.compute t.graph ~roots:work_roots ~availability:(availability t)
   in
   let plan = { plan with roots = t.roots } in
+  List.iter plan.downloads ~f:(fun (download : Plan.download) ->
+    Option.iter
+      (fun drv -> Hashtbl.replace t.planned_downloads drv ())
+      (Hashtbl.find_opt t.output_producers download.path));
+  (* A split derivation may also have a deliberately uncached output. *)
+  List.iter plan.builds ~f:(fun (node : Plan.node) ->
+    Hashtbl.remove t.planned_downloads node.drv_path);
   t.plan <- Plan.to_yojson plan;
   Json.atomic_write (Filename.concat t.config.report_dir "plan.json") t.plan;
   Option.iter
@@ -1098,6 +1106,11 @@ let run_build t process_mgr clock stores ~cancel_grace batch =
                append_log t a (strip_ansi text);
                Hashtbl.replace ids id (drv, kind, now ());
                Hashtbl.replace observed drv ();
+               if kind = 105 && Hashtbl.mem t.planned_downloads drv
+               then (
+                 Hashtbl.remove t.planned_downloads drv;
+                 warning t ("Nix built a planned download: " ^ drv);
+                 event t "unexpected-build" [ "drvPath", `String drv ]);
                if a.started = None then a.started <- Some (now ());
                if a.active = 0 then a.active_started <- Some (now ());
                a.finished <- None;
@@ -1176,6 +1189,8 @@ let run_build t process_mgr clock stores ~cancel_grace batch =
              checkpoint t)
           (Hashtbl.find_opt ids id)
       | Message { message; _ } ->
+        if Json.contains ~sub:"does not exist in binary cache" message
+        then warning t (strip_ansi message);
         List.iter (failed_derivations message) ~f:(fun drv ->
           Hashtbl.replace explicit_failures drv message)
       | _ -> ()
@@ -2177,6 +2192,7 @@ let run ?prepared ?substituters ?allowed_builds ?(event_context = []) config env
     ; candidate_queue = Eio.Stream.create max_int
     ; attribution = Hashtbl.create 256
     ; output_producers = Hashtbl.create 256
+    ; planned_downloads = Hashtbl.create 256
     ; graph = Plan.empty
     ; roots = []
     ; context

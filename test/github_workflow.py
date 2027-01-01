@@ -49,11 +49,11 @@ def manifest():
         SECOND: {"outputs": {"out": store("second", "c")}}},
         "plan": {"requests": [{"id": "first"}, {"id": "second"}], "groups": [
             {"id": "shared", "kind": "shared", "system": "x86_64-linux", "members": [SHARED],
-             "consumers": ["first", "second"], "requiredPaths": []},
+             "consumers": ["first", "second"], "needs": [], "requiredPaths": []},
             {"id": "first", "kind": "package", "system": "x86_64-linux", "members": [FIRST],
-             "consumers": ["first"], "requiredPaths": [OUT]},
+             "consumers": ["first"], "needs": ["shared"], "requiredPaths": [OUT]},
             {"id": "second", "kind": "package", "system": "x86_64-linux", "members": [SECOND],
-             "consumers": ["second"], "requiredPaths": [DEV]}]}}
+             "consumers": ["second"], "needs": ["shared"], "requiredPaths": [DEV]}]}}
 
 
 class WorkflowTest(unittest.TestCase):
@@ -146,6 +146,32 @@ class WorkflowTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "multiple owners"):
             workflow.validate_plan(selected, config, None)
 
+    def test_cached_sibling_output_counts_toward_the_boundary_budget(self):
+        selected = manifest()
+        _, first, second = selected["plan"]["groups"]
+        # Only the second package needs to build the split derivation's dev.
+        selected["plan"]["groups"] = [first, second]
+        first["needs"] = []
+        second.update(needs=[], requiredPaths=[], members=[SHARED, SECOND])
+        with self.assertRaisesRegex(ValueError, "boundary"):
+            workflow.validate_plan(selected, configuration(), None)
+        selected["cachedPaths"] = [OUT]
+        with patch.object(workflow, "command", side_effect=self.planner_command(selected)), \
+             patch.object(workflow, "boundary_closure", return_value={OUT: {"narSize": 1}}) as closure, \
+             self.assertRaisesRegex(ValueError, "maxBoundaryNarBytes"):
+            workflow.plan_sets(self.plan_args(), configuration(limits={"maxBoundaryNarBytes": 0}))
+        self.assertEqual(closure.call_args.args[0], [OUT])
+        self.assertEqual(self.output.read_text(), "")
+
+    def test_only_packages_with_prerequisites_wait_for_the_shared_matrix(self):
+        selected = manifest()
+        selected["plan"]["groups"][1].update(needs=[], requiredPaths=[BOUNDARY])
+        selected["cachedPaths"] = [BOUNDARY]
+        outputs = workflow.matrices(selected, configuration(), "x86_64-linux")
+        for name, expected in [("shared", "shared"), ("independent", "first"), ("packages", "second")]:
+            self.assertTrue(outputs["has-" + name])
+            self.assertEqual([row["group"] for row in outputs[name]["include"]], [expected])
+
     def test_matrices_bootstrap_only_actual_foreign_systems(self):
         selected = manifest()
         selected["plan"]["groups"][2]["system"] = "aarch64-linux"
@@ -156,7 +182,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(len(outputs["packages"]["include"]), 2)
         selected["plan"]["groups"] = []
         warm = workflow.matrices(selected, configuration(), "x86_64-linux")
-        self.assertFalse(any(warm[key] for key in ["has-shared", "has-packages", "has-bootstrap"]))
+        self.assertFalse(any(warm[key] for key in ["has-shared", "has-independent", "has-packages", "has-bootstrap"]))
 
     def test_unknown_actual_system_requires_runner(self):
         selected = manifest()

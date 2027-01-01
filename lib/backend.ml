@@ -548,6 +548,39 @@ let copy_from process_mgr ~log_path ~source paths =
        ; "0"
        ])
 
+(* Verify only the outputs crossing between workers, through the read cache. A
+   narinfo may outlive its NAR, and the producer already has a local copy, so an
+   ordinary copy back to that store would succeed without reading it. *)
+let verify_from process_mgr ~log_path ~source paths =
+  (* 'store verify' checks trust even when the configured local test store
+     explicitly permits unsigned copies. Keep the normal signed default on any
+     configuration lookup failure. *)
+  let policy = run process_mgr (nix [ "config"; "show"; "require-sigs" ]) in
+  let trust =
+    if successful policy && String.trim policy.stdout = "false"
+    then [ "--no-trust" ]
+    else []
+  in
+  run
+    process_mgr
+    ~input:(String.concat ~sep:"\n" paths ^ "\n")
+    ~capture:false
+    ~log_path
+    (nix
+       ([ "store"
+        ; "verify"
+        ; "--store"
+        ; source
+        ; "--stdin"
+        ; "--option"
+        ; "narinfo-cache-negative-ttl"
+        ; "0"
+        ; "--option"
+        ; "narinfo-cache-positive-ttl"
+        ; "0"
+        ]
+       @ trust))
+
 let pin process_mgr ~root path =
   let is_derivation = String.ends_with ~suffix:".drv" path in
   let args =

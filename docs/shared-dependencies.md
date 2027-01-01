@@ -102,10 +102,27 @@ Cache availability is refreshed on the worker; the planner's cache results do
 not authorize skipping work. Build requests name the selected outputs rather
 than requesting every output of each derivation.
 
-A producer succeeds only after the required published outputs are visible in
-its destination cache. A successful local build with an unsuccessful upload
-does not release its consumers. Completed outputs and normal build reports are
-retained even when another build or upload fails.
+A producer checks publication at the destination and verifies the archives
+needed by other workers through the configured read caches. This extra read
+applies only to outputs passed between groups. Consumers import and pin their
+own prerequisites. Both operations try alternate caches and retry outstanding
+paths after 1, 2 and 4 seconds. If no cache can supply a path, the worker fails
+and retains the per-attempt logs. Consumers never take over a missing build.
+
+### Diagnosing missing archives
+
+A cache can still serve a `.narinfo` after its referenced archive expires.
+The ordinary builder reports a warning and an `unexpected-build` event if
+Nix builds a derivation scheduled for download. Check the affected path on
+the consumer's endpoint with `nix store verify --store URL STORE_PATH`.
+Metadata checks alone can succeed even when the archive is gone.
+
+Try another trusted read cache or restore the missing object from a known
+good copy. Match both the uncompressed NAR hash and the compressed file hash
+and size in the original signed metadata before restoring its exact URL.
+Verify the path again from the read endpoint. Plain `nix copy` may skip paths
+when their metadata is present. Multiple metadata records can refer to one
+archive, so age-based expiration can break newer records.
 
 ## Run the plan locally
 
