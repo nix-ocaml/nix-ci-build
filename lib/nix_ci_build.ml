@@ -5,6 +5,7 @@ module Json = Json
 module Local_runner = Local_runner
 module Plan = Plan
 module Report = Report
+module Shared_eval = Shared_eval
 module Shared_plan = Shared_plan
 module Shared_github = Shared_github
 module Shared_report = Shared_report

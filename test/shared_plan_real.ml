@@ -400,13 +400,41 @@ let scenario f =
     (reject ~cache:(file_url empty) f "missing-boundary" second)
     "Prerequisites";
   equal_paths (builds f) expected;
-  with_store f "cached-planner" (fun env ->
-    let plan = f.dir / "cached-plan" in
-    let manifest = make_plan f env "cached-plan" (f.dir / "sets.json") plan in
-    check (groups manifest = []) "Warm plan still has work";
-    List.iter
-      (fun (file, _) -> expect (read_json (plan / file)) "include" (`List []))
-      matrices);
+  with_store
+    ~config:[ "substituters = " ^ f.url ]
+    f
+    "cached-planner"
+    (fun env ->
+       let plan = f.dir / "cached-plan" in
+       let manifest =
+         make_plan f env "cached-plan" (f.dir / "sets.json") plan
+       in
+       check (groups manifest = []) "Warm plan still has work";
+       List.iter
+         (fun (file, _) ->
+            expect (read_json (plan / file)) "include" (`List []))
+         matrices);
+  (* The configured cache is warm, but the only cache the workers can read is
+     empty. Do not use evaluator hits from the other cache. *)
+  with_store
+    ~config:[ "substituters = " ^ f.url ]
+    f
+    "other-planner"
+    (fun env ->
+       let manifest =
+         make_plan
+           { f with url = file_url empty }
+           env
+           "other-plan"
+           (f.dir / "sets.json")
+           (f.dir / "other-plan")
+       in
+       check
+         (list "cachedPaths" manifest = [])
+         "Used a cache outside --copy-from";
+       check
+         (List.length (groups manifest) = 3)
+         "Missing owners for cold workers");
   equal_paths (builds f) expected;
   policy f system;
   [ "system", str system
