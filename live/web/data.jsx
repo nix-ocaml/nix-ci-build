@@ -2,6 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { normalizePayload } from "./model.js";
 import { isRunRepository, runKeyFromPath, runPath } from "../run-links.mjs";
 
+const runParams = {
+  baseline: "baseline",
+  package: "package",
+  packageQuery: "q",
+  packageSystem: "system",
+  packageStatus: "status",
+  critical: "path",
+};
+
 export function readLocation() {
   const runId = runKeyFromPath(location.pathname);
   const query = new URLSearchParams(location.search);
@@ -11,6 +20,12 @@ export function readLocation() {
         ? "connections"
         : "runs",
     runId,
+    ...Object.fromEntries(
+      Object.entries(runParams).map(([key, param]) => [
+        key,
+        query.get(param) || "",
+      ]),
+    ),
     jobKey: query.get("job"),
     tab: query.get("view") || "pipeline",
     workspace: query.get("workspace") || "all",
@@ -27,10 +42,26 @@ export function useLocation() {
   }, []);
   const navigate = useCallback((change, replace = false) => {
     setRoute((previous) => {
-      const next = { ...previous, ...change };
+      const reset =
+        Object.hasOwn(change, "runId") && change.runId !== previous.runId;
+      const next = {
+        ...previous,
+        ...(reset
+          ? {
+              jobKey: null,
+              tab: "pipeline",
+              ...Object.fromEntries(
+                Object.keys(runParams).map((key) => [key, ""]),
+              ),
+            }
+          : {}),
+        ...change,
+      };
       const params = new URLSearchParams();
       if (next.jobKey) params.set("job", next.jobKey);
       if (next.tab && next.tab !== "pipeline") params.set("view", next.tab);
+      for (const [key, param] of Object.entries(runParams))
+        if (next[key]) params.set(param, next[key]);
       if (next.workspace && next.workspace !== "all")
         params.set("workspace", next.workspace);
       const runId = next.page === "runs" && next.runId;
@@ -59,7 +90,7 @@ export function useLocation() {
   return [route, navigate];
 }
 
-async function json(url, signal) {
+export async function json(url, signal) {
   const response = await fetch(url, {
     signal,
     cache: "no-store",
