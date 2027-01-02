@@ -8,6 +8,7 @@ import { EventStore, normalizeRegistration, StoreError } from './store.mjs';
 import { projectRun, projectRuns } from './project.mjs';
 import { compactLegacy } from './evidence.mjs';
 import { graphStorageFromEnv, readBlock, startOffload } from './graph-storage.mjs';
+import { Packages } from './packages.mjs';
 import { runKeyFromPath, runPath } from './run-links.mjs';
 import { startGithubReconciler } from './github-reconcile.mjs';
 import { GithubSync, startGithubMaintenance } from './github-sync.mjs';
@@ -75,6 +76,7 @@ export async function startCollector(config = collectorConfigFromEnv()) {
   const staticDirectory = resolve(config.staticDirectory || resolve(HERE, 'dist'));
   const staleAfterMs = config.staleAfterMs ?? 90_000;
   const background = new AbortController();
+  const packages = new Packages(store, { remote: config.graphStorage, signal: background.signal, now, staleAfterMs });
   const compacting = compactLegacy(store, databasePath, background.signal).catch(() => {
     if (!background.signal.aborted) (config.onWarning || console.warn)('Graph compaction interrupted. Retrying on next startup.');
   });
@@ -218,6 +220,14 @@ export async function startCollector(config = collectorConfigFromEnv()) {
         catch { json(response, 400, { error: 'Invalid run ID' }); return; }
         const viewer = await service.viewer(request);
         const run = store.run(runId);
+        if (url.searchParams.has('packages') || url.searchParams.has('package')) {
+          const result = await packages.query(run, url.searchParams, viewer.repositoryIds);
+          // A private block request can race a session or installation change.
+          if (app && !(await service.viewer(request)).repositoryIds.has(String(run.repositoryId))) {
+            json(response, 404, { error: 'Run not found' }); return;
+          }
+          json(response, 200, result); return;
+        }
         const allowed = !viewer.repositoryIds || (run && viewer.repositoryIds.has(String(run.repositoryId)));
         const report = allowed ? projectRun(store, runId, { now: now(), staleAfterMs }) : null;
         if (url.searchParams.has('derivations')) {
@@ -308,7 +318,7 @@ export async function startCollector(config = collectorConfigFromEnv()) {
       for (const client of clients) client.response.end();
       clients.clear();
       await Promise.all([
-        stopReading, stopMaintenance(), stopOffload(), compacting,
+        stopReading, stopMaintenance(), stopOffload(), compacting, packages.index.queue,
         new Promise(resolveClose => { http.close(resolveClose); http.closeAllConnections(); }),
         new Promise(resolveClose => {
           const timeout = setTimeout(() => { rpc.forceShutdown(); resolveClose(); }, 5000);

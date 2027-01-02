@@ -52,6 +52,11 @@ import ActivityTable from "./activity-table.jsx";
 import "@radix-ui/themes/styles.css";
 import "./style.css";
 import PipelineTime from "./pipeline-time.jsx";
+import Packages from "./packages.jsx";
+import Comparison, { ComparisonBrief } from "./comparison.jsx";
+import { selectBaseline } from "./comparison.js";
+import { FailureSummary, FailureDetails } from "./failures.jsx";
+import { investigate } from "./failures.js";
 import Waterfall from "./waterfall.jsx";
 import TimelineOverview from "./timeline-overview.jsx";
 import { clampWindow, zoomWindow } from "./timeline-math.js";
@@ -475,6 +480,7 @@ function App() {
               live.payload.run.id === route.runId &&
               selectedAccessible ? (
                 <RunView
+                  runs={runs}
                   payload={live.payload}
                   now={now}
                   route={route}
@@ -645,9 +651,27 @@ function RunList({ runs, selected, onSelect, now, loading }) {
   );
 }
 
-function RunView({ payload, now, route, navigate, paused }) {
+function RunView({ payload, runs, now, route, navigate, paused }) {
   const { run, jobs, activities, diagnostics } = payload;
   const current = useMemo(() => latestJobs(jobs), [jobs]);
+  const baseline = useMemo(
+    () => selectBaseline(run, runs, route.baseline),
+    [run, runs, route.baseline],
+  );
+  const explore = { payload, runs, baseline, route, navigate, paused };
+  const inspectPackage = (drvPath) =>
+    navigate({
+      tab: "packages",
+      package: drvPath,
+      packageQuery: "",
+      packageSystem: "",
+      packageStatus: "",
+      jobKey: null,
+    });
+  const failures = useMemo(
+    () => investigate(payload, current),
+    [payload, current],
+  );
   const selected =
     jobs.find((job) => job.key === route.jobKey) ||
     (route.jobKey?.startsWith("planned:")
@@ -723,6 +747,8 @@ function RunView({ payload, now, route, navigate, paused }) {
       label: "Pipeline",
       count: current.length,
     },
+    { value: "compare", label: "Compare" },
+    { value: "packages", label: "Packages", count: run.planSummary?.total },
     { value: "jobs", label: "Jobs", count: jobs.length },
     {
       value: "activity",
@@ -975,7 +1001,7 @@ function RunView({ payload, now, route, navigate, paused }) {
                   run.planSummary.cached === run.planSummary.total
                   ? "All roots already cached"
                   : "Reported root request counts"
-                : `${number(metric("actualBuilds"))} actual derivation builds`
+                : `${number(metric("actualBuilds"))} derivation build${metric("actualBuilds") === 1 ? "" : "s"}`
             }
           />
           <Metric
@@ -988,10 +1014,10 @@ function RunView({ payload, now, route, navigate, paused }) {
             }
             hint={
               metric("published")
-                ? `${number(metric("published"))} paths published`
+                ? `${number(metric("published"))} path${metric("published") === 1 ? "" : "s"} published`
                 : metric("uploads") === null
                   ? "Unreported values show —"
-                  : `${number(metric("uploads"))} publications`
+                  : `${number(metric("uploads"))} publication${metric("uploads") === 1 ? "" : "s"}`
             }
           />
           <Metric
@@ -1000,9 +1026,9 @@ function RunView({ payload, now, route, navigate, paused }) {
             value={attention.length + additionalWorkflowFailures}
             hint={
               githubFailures.length
-                ? `${githubFailures.length} GitHub job failures`
+                ? `${githubFailures.length} GitHub job failure${githubFailures.length === 1 ? "" : "s"}`
                 : counts.failed
-                  ? `${counts.failed} failed jobs`
+                  ? `${counts.failed} failed job${counts.failed === 1 ? "" : "s"}`
                   : counts.stale
                     ? "Check producer connectivity"
                     : "Failures or missing results"
@@ -1024,23 +1050,45 @@ function RunView({ payload, now, route, navigate, paused }) {
           {tabs.map((tab) => (
             <Tabs.Trigger key={tab.value} value={tab.value}>
               {tab.label}
-              <Badge
-                color={tab.countLevel === "danger" ? "red" : "gray"}
-                size="1"
-              >
-                {number(tab.count)}
-              </Badge>
+              {tab.count != null && (
+                <Badge
+                  color={tab.countLevel === "danger" ? "red" : "gray"}
+                  size="1"
+                >
+                  {number(tab.count)}
+                  {tab.value === "packages"
+                    ? tab.count === 1
+                      ? " root"
+                      : " roots"
+                    : ""}
+                </Badge>
+              )}
             </Tabs.Trigger>
           ))}
         </Tabs.List>
         <Tabs.Content value={validTab}>
+          {validTab === "packages" && <Packages key={run.id} {...explore} />}
+          {validTab === "compare" && <Comparison key={run.id} {...explore} />}
           {validTab === "pipeline" && (
-            <PipelineTime
-              key={run.id}
-              payload={payload}
-              now={now}
-              inspect={(job) => navigate({ jobKey: job.key, tab: "activity" })}
-            />
+            <>
+              <FailureSummary
+                failures={failures}
+                inspect={() => navigate({ tab: "diagnostics", jobKey: null })}
+              />
+              <ComparisonBrief {...explore} />
+              <PipelineTime
+                onlyPath={route.critical === "critical"}
+                togglePath={(only) =>
+                  navigate({ critical: only ? "critical" : "" })
+                }
+                key={run.id}
+                payload={payload}
+                now={now}
+                inspect={(job) =>
+                  navigate({ jobKey: job.key, tab: "activity" })
+                }
+              />
+            </>
           )}
           {validTab === "pipeline" && waitingForTelemetry ? (
             <>
@@ -1085,7 +1133,9 @@ function RunView({ payload, now, route, navigate, paused }) {
                       Dependency pipeline
                     </Text>
                     <span className="secondary">
-                      {stages.length} observed stages · {current.length} jobs
+                      {stages.length} observed{" "}
+                      {stages.length === 1 ? "stage" : "stages"} ·{" "}
+                      {current.length} {current.length === 1 ? "job" : "jobs"}
                     </span>
                   </div>
                   <div className="legend">
@@ -1140,48 +1190,46 @@ function RunView({ payload, now, route, navigate, paused }) {
           )}
           {validTab === "diagnostics" && (
             <>
-              {githubFailures.length > 0 && (
-                <div className="notice danger">
-                  <Icon name="alert" />
-                  <span>
-                    {githubFailures.length} GitHub job
-                    {githubFailures.length === 1 ? "" : "s"} failed, including
-                    steps outside the observed build commands.
-                  </span>
-                  <Button
-                    size="1"
-                    onClick={() => navigate({ tab: "workflow" })}
-                  >
-                    Inspect workflow steps
-                  </Button>
-                </div>
-              )}
+              <FailureDetails
+                failures={failures}
+                inspectPackage={inspectPackage}
+                inspectJob={(job) =>
+                  navigate({ tab: "activity", jobKey: job.key })
+                }
+                workflow={() => navigate({ tab: "workflow" })}
+              />
               <Diagnostics
                 diagnostics={diagnostics}
-                attention={attention}
+                hasFailures={failures.length > 0}
+                attention={attention.filter(
+                  (job) => statusOf(job) !== "failed",
+                )}
                 select={choose}
                 now={now}
               />
             </>
           )}
-          {(selected || validTab === "activity") && activeJob && (
-            <JobDetail
-              key={activeJob.key}
-              job={activeJob}
-              jobs={jobs}
-              run={run}
-              activities={activities}
-              now={now}
-              select={choose}
-              close={() =>
-                navigate({
-                  jobKey: null,
-                  tab: validTab === "activity" ? "pipeline" : validTab,
-                })
-              }
-              paused={paused}
-            />
-          )}
+          {!["compare", "packages"].includes(validTab) &&
+            (selected || validTab === "activity") &&
+            activeJob && (
+              <JobDetail
+                inspectPackage={inspectPackage}
+                key={activeJob.key}
+                job={activeJob}
+                jobs={jobs}
+                run={run}
+                activities={activities}
+                now={now}
+                select={choose}
+                close={() =>
+                  navigate({
+                    jobKey: null,
+                    tab: validTab === "activity" ? "pipeline" : validTab,
+                  })
+                }
+                paused={paused}
+              />
+            )}
           {validTab === "activity" && !activeJob && (
             <Empty title="No package activity yet">
               Select a job once its invocation is registered. Cached results and
@@ -1375,7 +1423,7 @@ function Jobs({ jobs, selected, select, run, now }) {
   );
 }
 
-function Diagnostics({ diagnostics, attention, select, now }) {
+function Diagnostics({ diagnostics, attention, hasFailures, select, now }) {
   return (
     <div className="diagnostics-panel">
       {attention.map((job) => (
@@ -1393,9 +1441,7 @@ function Diagnostics({ diagnostics, attention, select, now }) {
                   ? `No recent heartbeat. Last seen ${ago(job.heartbeatAt || job.lastEventAt, now)}; this is not evidence of a build failure.`
                   : statusOf(job) === "blocked"
                     ? "A required dependency did not complete successfully."
-                    : statusOf(job) === "failed"
-                      ? "The wrapped command reported a failure. Inspect its observed package activity and runner log."
-                      : "A final outcome has not been observed for this invocation.")}
+                    : "A final outcome has not been observed for this invocation.")}
             </p>
           </div>
           <Icon name="chevron" size={16} />
@@ -1415,7 +1461,7 @@ function Diagnostics({ diagnostics, attention, select, now }) {
           </div>
         </div>
       ))}
-      {!attention.length && !diagnostics.length && (
+      {!hasFailures && !attention.length && !diagnostics.length && (
         <Empty title="No issues reported" icon="check">
           There are no failures or uncertain invocation outcomes in the current
           snapshot. This does not establish the outcome of unobserved workflow
@@ -1563,7 +1609,17 @@ function WorkflowSteps({ github, jobs, invocations, select, now }) {
   );
 }
 
-function JobDetail({ job, jobs, run, activities, now, select, close, paused }) {
+function JobDetail({
+  job,
+  jobs,
+  run,
+  activities,
+  now,
+  select,
+  close,
+  paused,
+  inspectPackage,
+}) {
   const attempts = jobs.filter((item) => item.id === job.id);
   const prerequisites = job.needs.map(
     (id) =>
@@ -1653,6 +1709,7 @@ function JobDetail({ job, jobs, run, activities, now, select, close, paused }) {
         </div>
       )}
       <ActivityExplorer
+        inspectPackage={inspectPackage}
         job={job}
         run={run}
         activities={activities}
@@ -1663,7 +1720,14 @@ function JobDetail({ job, jobs, run, activities, now, select, close, paused }) {
   );
 }
 
-function ActivityExplorer({ job, run, activities, now, paused }) {
+function ActivityExplorer({
+  job,
+  run,
+  activities,
+  now,
+  paused,
+  inspectPackage,
+}) {
   const chart = useRef(null);
   const model = useMemo(
     () => activityModel(activities, job, run, now),
@@ -2007,6 +2071,7 @@ function ActivityExplorer({ job, run, activities, now, paused }) {
       </div>
       {selected && (
         <ActivityDetail
+          inspectPackage={inspectPackage}
           row={selected}
           job={job}
           close={() => patch({ selection: null })}
@@ -2021,7 +2086,7 @@ function ActivityExplorer({ job, run, activities, now, paused }) {
   );
 }
 
-function ActivityDetail({ row, job, close, focus }) {
+function ActivityDetail({ row, job, close, focus, inspectPackage }) {
   return (
     <section
       className="activity-inspector"
@@ -2035,6 +2100,12 @@ function ActivityDetail({ row, job, close, focus }) {
         <h3>{row.name}</h3>
         <Status state={statusOf({ status: row.state })} />
         <div className="inspector-actions">
+          {row.drvPath && (
+            <ToolButton
+              label="Inspect package"
+              onClick={() => inspectPackage(row.drvPath)}
+            />
+          )}
           {row.start !== null && row.end !== null && (
             <ToolButton label="Focus interval" onClick={focus} />
           )}

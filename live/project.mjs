@@ -125,16 +125,28 @@ function evidence(store, runId, summary) {
 }
 
 /** Rebuild projections from committed facts. Clock-based liveness is never a terminal outcome. */
-export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_000, summary = false } = {}) {
+export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_000, summary = false, onPackageEvent } = {}) {
   const metadata = store.run(runId);
   if (!metadata) return null;
   runId = metadata.id;
   const { invocations, events } = evidence(store, runId, summary);
   let planSummary = null;
   const github = store.github(runId);
+  // GitHub sometimes echoes created_at as started_at before the runner
+  // accepts a queued job. Keep that time in the queue until dispatch.
+  if (github?.jobs) github.jobs = github.jobs.map(job =>
+    ['queued', 'waiting', 'pending', 'requested'].includes(job.status) ? { ...job, startedAt: null } : job);
   const diagnostics = [];
   const jobs = new Map(invocations.map(invocation => [invocation.invocationId, newJob(invocation)]));
   const activityRows = [];
+  // History can project several worker reports for a single request. Avoid
+  // rescanning every activity on each snapshot, phase and terminal event.
+  const byDerivation = new Map();
+  const byJob = new Map();
+  function index(map, key, row) {
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(row);
+  }
   const active = new Map();
   const latest = new Map();
   const plans = new Map();
@@ -165,7 +177,7 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
       // Polling results and tailing events are independent. The snapshot can
       // arrive first; an exact source start time identifies that same activity.
       const startedAt = seconds(event.startedAtMs ?? event.occurredAtMs);
-      const recovery = activityRows.find(candidate => recovered.has(candidate) && sameActivity(candidate, event, kind) && candidate.startedAt === startedAt);
+      const recovery = byDerivation.get(event.drvPath)?.find(candidate => recovered.has(candidate) && sameActivity(candidate, event, kind) && candidate.startedAt === startedAt);
       if (recovery) { row = recovery; recovered.delete(row); }
       else row = null;
     } else if (start) row = null;
@@ -185,6 +197,8 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
         streamId: event.streamId,
       };
       activityRows.push(row);
+      if (row.drvPath) index(byDerivation, row.drvPath, row);
+      index(byJob, row.jobKey, row);
       latest.set(base, row);
       if (kind === 'phase') job.phases.push(row);
     }
@@ -214,6 +228,7 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
   for (const event of events) {
     const job = jobs.get(event.invocationId);
     if (!job) continue;
+    onPackageEvent?.(event, job);
     job.lastEventAt = max([job.lastEventAt, seconds(event.occurredAtMs)]);
     lastReceived.set(job.key, Math.max(lastReceived.get(job.key) || 0, event.receivedAtMs));
     if (event.derivationBlock) derivationBlocks.set(event.derivationBlock.id, event.derivationBlock);
@@ -284,7 +299,9 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
       }
       case 'upload_finish': stop(event, 'upload', true); break;
       case 'phase': {
-        for (const row of activityRows) if (row.jobKey === job.key && row.drvPath === event.drvPath && row.open) row.phase = event.phase || event.name || null;
+        for (const row of byDerivation.get(event.drvPath) || []) {
+          if (row.jobKey === job.key && row.open) row.phase = event.phase || event.name || null;
+        }
         break;
       }
       case 'job':
@@ -292,10 +309,11 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
         const drv = event.drvPath || event.entityId;
         if (drv) {
           if (event.kind === 'job') states.set(`${job.key}:${scope(event)}:${drv}`, { jobKey: job.key, state: event.status, drvPath: drv });
-          const matching = activityRows.filter(row => sameActivity(row, { ...event, drvPath: drv }) && ['build', 'download'].includes(row.kind)
+          const normalized = event.drvPath ? event : { ...event, drvPath: drv };
+          const matching = byDerivation.get(drv)?.findLast(row => sameActivity(row, normalized) && ['build', 'download'].includes(row.kind)
             && (event.kind !== 'activity_snapshot' || event.startedAtMs === undefined || row.startedAt === null || row.startedAt === seconds(event.startedAtMs)));
-          if (matching.length) {
-            const row = matching.at(-1);
+          if (matching) {
+            const row = matching;
             const next = status(event.status);
             if (!TERMINAL.has(row.status) || TERMINAL.has(next)) {
               row.reportedStatus = event.status || row.reportedStatus;
@@ -311,7 +329,7 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
               row.open = false;
             }
           } else if (event.kind === 'activity_snapshot') {
-            const row = activity(event, activityType(event), false).row;
+            const row = activity(normalized, activityType(event), false).row;
             recovered.add(row);
             row.status = status(event.status);
             row.finishedAt = seconds(event.finishedAtMs);
@@ -338,6 +356,15 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
         break;
       }
       case 'warning': case 'failure':
+        if (event.kind === 'failure' && !summary) {
+          // Keep structured evidence scoped to its invocation. Raw build logs stay on the runner.
+          job.failures ??= [];
+          if (job.failures.length < 50) job.failures.push({
+            kind: event.labels?.sourceType || 'failure', name: event.name || null,
+            drvPath: event.drvPath || null, phase: event.phase || null,
+            occurredAt: seconds(event.occurredAtMs),
+          });
+        }
         if (event.message && diagnostics.length < 100) diagnostics.push(event.message);
         break;
       case 'queued': case 'dispatched': case 'completed': case 'blocked': {
@@ -369,7 +396,11 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
     job.status = job.stale ? 'stale' : status(job.reportedStatus);
     if (job.stale) job.statusReason = 'Heartbeat is stale; no terminal outcome has been received';
     const finalStates = [...states.values()].filter(state => state.jobKey === job.key);
-    const activity = activityRows.filter(row => row.jobKey === job.key);
+    const activity = byJob.get(job.key) || [];
+    if (!summary && finalStates.length) {
+      const failed = finalStates.filter(item => status(item.state) === 'failed');
+      if (failed.length) job.failedPaths = [...new Set(failed.map(item => item.drvPath))].slice(0, 50);
+    }
     if (finalStates.length) {
       job.metrics.built = new Set(finalStates.filter(state => state.state === 'built').map(state => state.drvPath)).size;
       job.metrics.cached = new Set(finalStates.filter(state => state.state === 'cached').map(state => state.drvPath)).size;
@@ -409,15 +440,17 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
   for (const [id, planned] of plans) {
     if (rows.some(job => job.id === id)) continue;
     const workflowFinished = github?.run?.status === 'completed';
+    const blocked = planned.schedulerStatus === 'blocked';
     rows.push({
       id, key: `planned:${id}`, invocationId: null, attemptId: null,
       name: planned.name || id, logicalJob: id, groupId: id,
       kind: planned.kind || 'job', system: planned.system || null,
       matrix: planned.matrix || {}, needs: planned.dependencies || [], planId: planned.planId || null,
       stage: planned.stage ?? null, runner: planned.runner || null, consumers: planned.consumers || [],
-      status: workflowFinished ? 'incomplete' : status(planned.schedulerStatus || 'planned'),
+      status: workflowFinished && !blocked ? 'incomplete' : status(planned.schedulerStatus || 'planned'),
       reportedStatus: planned.schedulerStatus || 'planned', stale: false, terminal: false,
-      statusReason: workflowFinished ? 'Workflow ended without a matching invocation report' : 'Announced by the plan; no invocation has reported yet',
+      statusReason: blocked ? 'The scheduler reported that a prerequisite blocked this job.'
+        : workflowFinished ? 'Workflow ended without a matching invocation report' : 'The plan announced this job. No invocation has reported yet.',
       plannedAt: planned.plannedAt, queuedAt: planned.queuedAt || null,
       startedAt: null, finishedAt: null, lastEventAt: null, heartbeatAt: null, durationSeconds: null,
       phases: [], metrics: { built: null, cached: null, actualBuilds: null, actualDownloads: null, downloads: null, imports: null, uploads: null }, progress: null,
@@ -464,6 +497,7 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
       : rows.every(job => job.terminal) ? 'complete' : github?.run?.status === 'completed' || rows.some(job => job.stale) ? 'incomplete' : 'receiving',
     workflowStatus, github: github ? { ...github.run, observedAtMs: github.observedAtMs } : null,
     discoveredAt: seconds(metadata.registeredAtMs),
+    firstRunnerStartedAt: min((github?.jobs || []).filter(job => job.conclusion !== 'skipped').map(job => seconds(job.startedAt))),
     workflowStartedAt, workflowFinishedAt, workflowDurationSeconds: duration(workflowStartedAt, workflowFinishedAt),
     startedAt, finishedAt,
     updatedAt: max([seconds(metadata.updatedAtMs), ...invocations.map(value => seconds(value.registeredAtMs)), seconds(github?.observedAtMs), ...events.map(event => seconds(event.receivedAtMs))]),
