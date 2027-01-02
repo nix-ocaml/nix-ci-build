@@ -4,10 +4,16 @@ import { isRunRepository, runKeyFromPath, runPath } from "../run-links.mjs";
 
 const runParams = {
   baseline: "baseline",
+  impactQuery: "impactQ",
+  impactStatus: "change",
+  impactCache: "cache",
   package: "package",
   packageQuery: "q",
   packageSystem: "system",
   packageStatus: "status",
+  graph: "graph",
+  graphTarget: "target",
+  graphQuery: "find",
   critical: "path",
 };
 
@@ -57,6 +63,22 @@ export function useLocation() {
           : {}),
         ...change,
       };
+      if (next.tab !== "impact") {
+        next.impactQuery = "";
+        next.impactStatus = "";
+        next.impactCache = "";
+      }
+      // A graph path is relative to its root and its direction.
+      if (
+        next.tab !== "packages" ||
+        next.package !== previous.package ||
+        !next.package
+      )
+        next.graph = "";
+      if (!next.graph || next.graph !== previous.graph) {
+        next.graphTarget = "";
+        next.graphQuery = "";
+      }
       const params = new URLSearchParams();
       if (next.jobKey) params.set("job", next.jobKey);
       if (next.tab && next.tab !== "pipeline") params.set("view", next.tab);
@@ -462,4 +484,64 @@ export function useClock(serverTime, receivedAt, paused, disconnected) {
     : paused || disconnected
       ? serverTime
       : serverTime + Math.max(0, clock - (receivedAt ?? clock));
+}
+
+// The index is built lazily. Keep the latest page visible as blocks arrive,
+// and coalesce live invalidations behind any in-flight read. A new URL must
+// never briefly display a different package's results.
+export function usePackages(url, revision, paused, delay = 0, withoutBaseline) {
+  const [result, setResult] = useState(null);
+  const [retry, setRetry] = useState(0);
+  const refresh = useRef(null);
+  const current = result?.url === url ? result : null;
+  const frozen = paused && !!current;
+  useEffect(() => {
+    if (!url || frozen) return;
+    const controller = new AbortController();
+    let busy = false;
+    let again = false;
+    let timer;
+    function schedule(ms) {
+      if (busy) again = true;
+      else if (!timer) timer = setTimeout(load, ms);
+    }
+    async function load() {
+      timer = null;
+      busy = true;
+      try {
+        const data = await json(url, controller.signal).catch(async (error) => {
+          // The candidate can become unavailable after the run list was read.
+          // Load the current package, keeping the suggested replacement hidden.
+          if (!withoutBaseline || error.status !== 404) throw error;
+          const current = await json(withoutBaseline, controller.signal);
+          return { ...current, baseline: null, invalidBaseline: true };
+        });
+        if (controller.signal.aborted) return;
+        setResult({ url, data });
+        busy = false;
+        if (data.pending || again) schedule(data.pending ? 1000 : 300);
+      } catch (error) {
+        if (!controller.signal.aborted) setResult({ url, error });
+        busy = false;
+      }
+      again = false;
+    }
+    refresh.current = schedule;
+    schedule(delay);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      refresh.current = null;
+    };
+  }, [url, delay, frozen, retry, withoutBaseline]);
+  useEffect(() => {
+    if (!paused) refresh.current?.(300);
+  }, [revision, paused]);
+  return {
+    ...current,
+    reload() {
+      setResult(null);
+      setRetry((value) => value + 1);
+    },
+  };
 }

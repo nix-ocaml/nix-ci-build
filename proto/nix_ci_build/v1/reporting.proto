@@ -26,6 +26,7 @@ message RunMetadata {
   string commit_message = 13;
   string event_name = 14;
   int64 started_at_ms = 15;
+  string base_sha = 16;
 }
 
 message JobMetadata {
@@ -56,6 +57,7 @@ message RegisterResponse {
   string invocation_id = 1;
   string run_key = 2;
   string report_url = 3;
+  bool accepts_logs = 4;
 }
 
 message MatrixJob {
@@ -72,6 +74,16 @@ message MatrixJob {
   string plan_id = 11;
 }
 
+message PackageIdentity {
+  string set = 1;
+  string attr = 2;
+  repeated string outputs = 3;
+}
+
+message InputSelection {
+  repeated string outputs = 1;
+}
+
 message Derivation {
   string drv_path = 1;
   string name = 2;
@@ -79,12 +91,17 @@ message Derivation {
   repeated string dependencies = 4;
   repeated string attributes = 5;
   string system = 6;
+  repeated PackageIdentity identities = 7;
+  // Aligned with outputs and dependencies respectively. An empty list means
+  // the reporter did not capture names or selections.
+  repeated string output_names = 8;
+  repeated InputSelection input_outputs = 9;
 }
 
 // A compact normalized event. Metadata dictionaries (matrixJobs/derivations)
 // are sent once when discovered; activity/progress events carry only deltas.
-// No arbitrary environment variables, command output, or raw build logs travel
-// in this protocol. Strings and repeated fields are bounded by the collector.
+// No arbitrary environment variables or command output. Redacted log snapshots
+// require explicit opt-in on both ends. The collector bounds all fields.
 message Event {
   // Monotonic, contiguous, starting at 1 within each producer stream. Timestamps
   // are for display; identity and ordering always use stream + sequence.
@@ -118,6 +135,8 @@ message Event {
   // old completed activity appear to finish when a snapshot is uploaded.
   optional int64 started_at_ms = 25;
   optional int64 finished_at_ms = 26;
+  string log_tail = 27;
+  bool log_truncated = 28;
 }
 
 message EventBatch {

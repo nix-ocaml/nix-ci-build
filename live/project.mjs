@@ -488,7 +488,7 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
     repository: metadata.repository, repositoryId: metadata.repositoryId || null,
     workflow: metadata.workflow || null, branch: metadata.branch || null,
     commitSha: metadata.headSha || metadata.sha || null, checkoutSha: metadata.sha || null,
-    pullRequest: metadata.pullRequestNumber || null, title: metadata.title || null,
+    baseSha: metadata.baseSha || null, pullRequest: metadata.pullRequestNumber || null, title: metadata.title || null,
     commitMessage: metadata.commitMessage || null, actor: metadata.actor || null,
     url: metadata.runUrl || null, githubRunId: metadata.runId, runAttempt: metadata.runAttempt,
     status: invocations.length ? runStatus : workflowStatus || 'queued', reportedStatus: runStatus, stale: rows.some(job => job.stale),

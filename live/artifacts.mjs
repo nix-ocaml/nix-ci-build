@@ -163,6 +163,7 @@ export async function importReport(buffer, run, jobs, { kind = 'report', planner
   const samePlanAttempt = !bootstrap?.attemptId || String(bootstrap.attemptId) === String(run.runAttempt);
   if (samePlanAttempt && !planner)
     append('plan/', planning, null, normalizeManifest(manifest, { now: ms(planning.finishedAt), planId }));
+  if (kind === 'dictionary') return reports;
   const seen = new Set();
   for (const key of entries.keys()) {
     const match = workerFile.exec(key);

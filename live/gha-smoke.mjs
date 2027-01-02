@@ -4,12 +4,14 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const mode = process.argv[2];
+const drvPath = '/nix/store/00000000000000000000000000000000-transport-fixture.drv';
 const directory = resolve(process.env.RUNNER_TEMP || '/tmp', 'nix-ci-live-gha');
 
 if (mode === 'serve') {
   const { startCollector } = await import('./server.mjs');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const collector = await startCollector({
+    logs: process.env.NIX_CI_LIVE_LOGS === '1',
     databasePath: join(directory, 'events.sqlite'), httpPort: 0, grpcPort: 0,
     auth: { mode: 'oidc', audience: 'nix-ci-build', repositories: [process.env.GITHUB_REPOSITORY] },
   });
@@ -41,7 +43,8 @@ if (mode === 'serve') {
   const report = resolve(process.argv[at + 1]);
   await mkdir(report, { recursive: true });
   const events = join(report, 'events.jsonl');
-  const drvPath = '/nix/store/00000000000000000000000000000000-transport-fixture.drv';
+  await mkdir(join(report, 'logs'), { recursive: true });
+  await writeFile(join(report, 'logs', drvPath.split('/').pop() + '.log'), 'Transport fixture log\npassword=mask-me\n');
   const event = (type, fields = {}) => appendFile(events, `${JSON.stringify({ time: Date.now() / 1000, type, drvPath, name: 'Transport fixture', ...fields })}\n`);
   await event('activity-start', { state: 'building', active: 1 });
   await delay(300);
@@ -61,6 +64,12 @@ if (mode === 'serve') {
   assert.equal(jobs.length, 1, 'authenticated action registered exactly once');
   assert.equal(jobs[0].status, 'success');
   assert.ok(detail.activities.length > 0, 'typed build events reached the read API');
+  if (process.env.NIX_CI_LIVE_LOGS === '1') {
+    const result = await fetch(`${reportUrl}/api/runs/${encodeURIComponent(run.id)}?log=${encodeURIComponent(drvPath)}`).then(response => response.json());
+    assert.equal(result.log?.text, 'Transport fixture log\n***\n');
+    assert.doesNotMatch(JSON.stringify(detail), /Transport fixture log|mask-me/);
+    console.log('Verified a separate redacted derivation log.');
+  }
   await writeFile(join(directory, 'evidence.json'), JSON.stringify({ run, jobs, activities: detail.activities }, null, 2));
   console.log('Verified the reporter → GitHub OIDC → gRPC → SQLite → read API path.');
 } else {

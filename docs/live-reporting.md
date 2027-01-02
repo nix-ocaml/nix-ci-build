@@ -53,11 +53,18 @@ CLI directly. Its manual dispatch accepts `live-endpoint` and `report-url`.
   This uses declared dependencies and known barriers in the reusable workflow.
   Jobs without dependency evidence stand alone. The path can change during a
   live run. Queue time that overlaps earlier jobs counts once.
+- **Impact** compares all requested roots by package set and attribute. The
+  PR pipeline links to the report. Filter by change, set, attribute or cache
+  state and open either version of a package. Totals count a derivation once
+  across aliases. A moved alias or changed output selection takes precedence
+  over unchanged aliases. Counts of downstream roots cover recorded edges
+  only. Older plans may support only exact store path overlap.
 - **Compare** separates initial runner wait from execution and breaks out
   planner setup, builder bootstrap, evaluation, workers and cache coverage.
   The automatic baseline is a successful earlier run of the same repository
-  and workflow with the same timing source. An earlier attempt takes
-  precedence, then the same PR, branch, default branch and latest success.
+  and workflow with the same timing source. A push at the PR base takes
+  precedence, then an earlier attempt, the same PR, branch, default branch
+  and latest success.
   Choose another baseline to pin it in the link. An increase of at least
   10 seconds **and** 10% between successful runs flags a possible regression.
   Medians use 3 to 10 recent successes. The timeline and job breakdowns
@@ -68,12 +75,19 @@ CLI directly. Its manual dispatch accepts `live-endpoint` and `report-url`.
   partial plans only have totals and cannot identify individual misses.
   Select a result to compare exact input and
   output paths, follow direct dependencies in either direction, or inspect
-  the last ten runs of that workflow. History matches the same derivation
-  path first, then a unique name or attribute on the same system. Ambiguous
-  matches stay unresolved. A changed input can explain why a derivation
-  changed. A recorded build alone cannot establish a cache miss.
+  the last ten runs of that workflow. History uses package set and
+  attribute when recorded. Older reports use exact paths or a unique name
+  or attribute on the same system. Ambiguous matches stay unresolved.
+- **Graph** in package details follows inputs and consumers. Search for a
+  reachable dependency to see a shortest recorded path, or choose **Trace
+  changes** to follow changed inputs across revisions. Selectors distinguish
+  outputs of the same derivation. Cached inputs can end traversal early.
+  The view marks missing definitions and bounded or ambiguous comparisons.
+  Copy the URL to share the current path with a teammate.
 - **Diagnostics** links failed jobs to observed steps, package failures,
-  downstream jobs and runner logs. A missing report or stale heartbeat
+  downstream jobs and runner logs. Failures with the same derivation path
+  are grouped. Package details show the earliest observed failure since the
+  last known success in the history window and flag gaps in that history. A missing report or stale heartbeat
   stays separate from a confirmed failure.
 
 The collector indexes a graph when a viewer opens Packages. A compressed
@@ -201,8 +215,9 @@ parallel workers and retries from sharing a sequence space.
 
 Metadata and plan dictionaries are sent when discovered. Progress travels as
 batched deltas over a persistent gRPC connection with gzip compression. The
-protocol carries normalized metadata and activity, not raw build logs or the
-runner environment. Complete logs remain in the build's report artifact.
+protocol carries normalized metadata and activity by default. Complete logs
+remain in the build's report artifact. The collector skips logs while importing
+archives.
 
 Reporting runs asynchronously and does not change the builder's exit code.
 Connection failures cause retry/backoff, with a bounded final flush and pending
@@ -210,6 +225,28 @@ events retained in the report directory. A terminated runner can lose events
 not yet written or uploaded; missing heartbeats remain visibly stale, rather
 than being interpreted as success. GitHub reconciliation can establish the
 actual cancellation or job failure separately.
+
+### Optional derivation logs
+
+Only enable this for trusted builds. Set `NIX_CI_LIVE_LOGS=1` on the collector
+and as an Actions repository variable for a workflow with a compatible
+reporter. For the standalone wrapper, set it in the wrapper's environment.
+The two sides negotiate support at registration. On Actions the reporter
+allows pushes, same-repository pull requests, manual and scheduled runs.
+
+Open **Logs** on a package, a failed derivation or an activity. Search and
+follow the latest output, or compare two available tails from package details.
+The reporter samples newly created, observed derivation logs about every two
+seconds. It sends at most 16 MiB of live snapshots and reserves another 8 MiB
+for final snapshots per invocation. The collector keeps up to 32 KiB per
+derivation and invocation, 256 tails per run and 4096 overall for up to seven
+days. The browser shows the last 1000 lines per side.
+
+Redaction of common secrets is best effort. Avoid printing secrets. Redacted
+data can also be present in pending reporter spools. The separate log API
+uses the same repository access as the run. Anyone with access to a local
+loopback collector can read its enabled logs. Log text stays out of run
+responses, SSE notifications, graph storage and GitHub checks.
 
 ## Connect users and teams with a GitHub App
 
@@ -234,7 +271,10 @@ runs. Subsequent scans page back to the previous successful scan with five
 minutes of overlap. Each tick reads up to four pages for one repository.
 SQLite records progress so recovery can continue across restarts. Discovery
 fills gaps in the run list. Earlier attempts and expired reports may remain
-unavailable.
+unavailable. After an upgrade, the collector can recover missing package
+identities from the latest retained PR and branch reports per workflow
+within 14 days. This requires the original artifact ID and plan digest to
+match. Recovery leaves the original worker timelines in place.
 
 The collector reads only structured JSON and event files in recognized
 workflow archives. It skips expired files and archives over 64 MiB, and
@@ -262,6 +302,17 @@ node --env-file=/absolute/path/to/github-app.env live/server.mjs
 | Webhook secret | `NIX_CI_LIVE_GITHUB_WEBHOOK_SECRET` |
 | Repository permissions | Actions: read; Metadata: read |
 | Subscribed events | Workflow run; Workflow job |
+
+For an optional **Nix package impact** check, grant the App
+[Checks write access](https://docs.github.com/en/rest/checks/runs#create-a-check-run)
+and set `NIX_CI_LIVE_IMPACT_CHECKS=1` on the collector. Existing read-only
+installations continue to work with this feature off. The collector acquires
+a separate single-repository token for checks. Only verified same-repository
+PR runs started within the last day qualify. A neutral check reports counts
+and links to the comparison once both plans have stable identities. It
+prefers a successful push at the PR base SHA and labels a fallback to an
+earlier successful push on the base branch. Pending checks retry independently
+of artifact import. No workflow token permission changes are needed.
 
 With a setup URL, leave **Request user authorization (OAuth) during
 installation** disabled; users sign in through the dashboard. Installation and

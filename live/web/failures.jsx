@@ -2,6 +2,8 @@ import { ArrowRight, TriangleAlert } from "lucide-react";
 import { Button } from "@radix-ui/themes";
 import { ToolButton, Status } from "./controls.jsx";
 import { safeUrl, statusOf } from "./model.js";
+import { DerivationLog } from "./log.jsx";
+import { groupFailures } from "./failures.js";
 import "./failures.css";
 
 export function FailureSummary({ failures, inspect }) {
@@ -35,17 +37,59 @@ export function FailureSummary({ failures, inspect }) {
 
 export function FailureDetails({
   failures,
+  run,
+  paused,
   inspectPackage,
   inspectJob,
   workflow,
 }) {
   if (!failures.length) return null;
+  const groups = groupFailures(failures);
+  const repeated = new Set(groups.map((group) => group.path));
+  function log(path, job) {
+    return (
+      path &&
+      job &&
+      run && (
+        <DerivationLog
+          collapsed
+          runId={run.id}
+          drvPath={path}
+          jobId={job.key}
+          live={false}
+          paused={paused}
+        />
+      )
+    );
+  }
   return (
     <section aria-label="Failure investigation" className="failure-list">
       <header>
         <strong>Failed jobs · {failures.length}</strong>
         <ToolButton label="Inspect workflow steps" onClick={workflow} />
       </header>
+      {groups.map(({ path, name, jobs }) => (
+        <article key={path}>
+          <header>
+            <strong>
+              Shared failure · {name} · {jobs.length} jobs
+            </strong>
+            <ToolButton
+              label="Inspect package"
+              onClick={() => inspectPackage(path)}
+            />
+          </header>
+          <details>
+            <summary>{path}</summary>
+            {jobs.map(({ key, job, name }) => (
+              <section key={key}>
+                <ToolButton label={name} onClick={() => inspectJob(job)} />
+                {log(path, job)}
+              </section>
+            ))}
+          </details>
+        </article>
+      ))}
       {failures.map(
         ({ key, job, gh, steps, packages, downstream, name, reason }) => {
           const url = safeUrl(gh?.url || job?.url);
@@ -88,20 +132,28 @@ export function FailureDetails({
                   elsewhere in this job.
                 </p>
               )}
-              {packages.length > 0 && (
+              {packages.some((item) => repeated.has(item.path)) && (
+                <p>Shared derivation failure listed above.</p>
+              )}
+              {packages.some((item) => !repeated.has(item.path)) && (
                 <div className="failure-evidence">
-                  {packages.map(({ path, name, reason }, i) => (
-                    <div key={i}>
-                      <span>{reason}</span>
-                      <code title={path}>{name}</code>
-                      {path && (
-                        <ToolButton
-                          label="Inspect package"
-                          onClick={() => inspectPackage(path)}
-                        />
-                      )}
-                    </div>
-                  ))}
+                  {packages
+                    .filter((item) => !repeated.has(item.path))
+                    .map(({ path, name, reason }, i) => (
+                      <section key={i}>
+                        <div className="failure-package">
+                          <span>{reason}</span>
+                          <code title={path}>{name}</code>
+                          {path && (
+                            <ToolButton
+                              label="Inspect package"
+                              onClick={() => inspectPackage(path)}
+                            />
+                          )}
+                        </div>
+                        {log(path, job)}
+                      </section>
+                    ))}
                   {packages.length === 50 && (
                     <p>
                       Showing up to 50 examples. See the runner log for all

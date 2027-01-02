@@ -287,13 +287,13 @@ export class GitHubApp {
     return `https://github.com/apps/${this.appSlug}/installations/new`;
   }
 
-  async scopedToken(installationId, repositoryId) {
-    const key = `${installationId}:${repositoryId}`;
+  async scopedToken(installationId, repositoryId, checks = false) {
+    const key = `${installationId}:${repositoryId}${checks ? ':checks' : ''}`;
     const cached = this.installationTokens.get(key);
     if (cached && cached.expiresAtMs > this.now() + 60_000) return cached.token;
     const generation = this.installationGeneration.get(installationId) || 0;
     const response = await this.request(`/app/installations/${installationId}/access_tokens`, this.appJwt(), {
-      method: 'POST', body: { repository_ids: [Number(repositoryId)], permissions: { actions: 'read', metadata: 'read' } },
+      method: 'POST', body: { repository_ids: [Number(repositoryId)], permissions: checks ? { checks: 'write' } : { actions: 'read', metadata: 'read' } },
     });
     const expiresAtMs = Date.parse(response.expires_at);
     if (typeof response.token !== 'string' || !Number.isFinite(expiresAtMs) || expiresAtMs <= this.now()) throw new GitHubAccessError('GitHub returned an invalid installation token', 502);
@@ -329,11 +329,11 @@ export class GitHubApp {
     try { return await task; } finally { this.pendingRepository.delete(pendingKey); }
   }
 
-  async installationToken(identity) {
+  async installationToken(identity, { checks = false } = {}) {
     if (!(await this.isRepositoryConnected(identity))) return null;
     const repository = this.store.repository(identity.repositoryId);
     if (!repository || repository.status !== 'active') return null;
-    return this.scopedToken(repository.installationId, repository.id);
+    return this.scopedToken(repository.installationId, repository.id, checks);
   }
 
   /** Call only after authenticating the webhook body, outside EventStore's

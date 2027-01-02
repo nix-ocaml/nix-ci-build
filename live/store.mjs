@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import * as sqlite from 'node:sqlite';
+import { LOG_BYTES, LOG_PATH } from './logs.mjs';
+import { initializeLogs, logReceipt, saveLog } from './log-store.mjs';
 import { packEvent, packReports, readTimeline, saveBlocks, saveEvidence } from './evidence.mjs';
 
 const Database = sqlite.Database || sqlite.DatabaseSync;
@@ -79,6 +81,7 @@ export function normalizeRun(run) {
     workflow: text(run.workflow, 'workflow', 512),
     branch: text(run.branch, 'branch', 1024),
     headSha: text(run.headSha, 'headSha', 128),
+    baseSha: text(run.baseSha, 'baseSha', 128),
     sha: text(run.sha, 'sha', 128),
     pullRequestNumber: number(run.pullRequestNumber, 'pullRequestNumber', { integer: true }),
     title: text(run.title, 'title', 2048),
@@ -134,6 +137,12 @@ function matrixJob(value) {
 
 function derivation(value) {
   if (!value || typeof value !== 'object') throw new StoreError('Invalid derivation');
+  const { identities, inputOutputs } = value;
+  const outputNames = strings(value.outputNames, 'output names');
+  if ((identities && (!Array.isArray(identities) || identities.length > 4096)) ||
+      (inputOutputs && (!Array.isArray(inputOutputs) || inputOutputs.length > 4096 ||
+        (inputOutputs.length && inputOutputs.length !== value.dependencies?.length))) ||
+      (outputNames?.length && outputNames.length !== value.outputs?.length)) throw new StoreError('Invalid derivation metadata');
   return compact({
     drvPath: text(value.drvPath, 'derivation path', 2048, true),
     name: text(value.name, 'derivation name', 1024),
@@ -141,6 +150,15 @@ function derivation(value) {
     dependencies: strings(value.dependencies, 'derivation dependencies'),
     attributes: strings(value.attributes, 'derivation attributes'),
     system: text(value.system, 'derivation system', 128),
+    identities: identities?.length ? identities.map(item => compact({
+      set: text(item?.set, 'package set', 1024, true),
+      attr: text(item?.attr, 'package attribute', 1024, true),
+      outputs: strings(item.outputs, 'requested outputs'),
+    })) : undefined,
+    outputNames: outputNames?.length ? outputNames : undefined,
+    inputOutputs: inputOutputs?.length ? inputOutputs.map(item => ({
+      outputs: strings(item?.outputs, 'input outputs') || [],
+    })) : undefined,
   });
 }
 
@@ -151,6 +169,12 @@ export function normalizeEvent(value) {
     occurredAtMs: number(value.occurredAtMs, 'occurredAtMs', { required: true, integer: true }),
     kind: text(value.kind, 'event.kind', 128, true),
   };
+  if (event.kind === 'log_tail') {
+    const drvPath = text(value.drvPath, 'drvPath', 1024, true);
+    if (!LOG_PATH.test(drvPath) || typeof value.logTail !== 'string' || !value.logTail
+      || Buffer.byteLength(value.logTail) > LOG_BYTES) throw new StoreError('Invalid derivation log');
+    return { ...event, drvPath, logTail: value.logTail, logTruncated: value.logTruncated === true };
+  }
   for (const field of ['entityId', 'parentId', 'name', 'status', 'drvPath', 'phase', 'message', 'outputPath', 'activityType', 'result']) {
     const result = text(value[field], field, field === 'message' ? 2048 : 1024);
     if (result !== undefined) event[field] = result;
@@ -212,7 +236,8 @@ function mergeGithub(previous, incoming) {
 }
 
 export class EventStore {
-  constructor(path, { now = () => Date.now() } = {}) {
+  constructor(path, { now = () => Date.now(), logs = false } = {}) {
+    this.logs = logs === true;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new Database(path, { timeout: 5000 });
     this.now = now;
@@ -270,6 +295,7 @@ export class EventStore {
         run_key TEXT REFERENCES runs(run_key), received_at INTEGER NOT NULL
       ) STRICT;
     `);
+    initializeLogs(this.db, now());
     // Existing collectors only had invocations. Backfill without changing
     // immutable registrations or event sequence numbers.
     this.transaction(() => {
@@ -329,11 +355,13 @@ export class EventStore {
       let lastSequence = this.db.prepare('SELECT last_sequence FROM streams WHERE invocation_id = ? AND id = ?').get(invocationId, streamId).last_sequence;
       const committedThrough = lastSequence;
       let inserted = 0;
+      let changed = false;
       const receivedAt = this.now();
       const insert = this.db.prepare('INSERT INTO events (invocation_id, stream_id, sequence, received_at, event) VALUES (?, ?, ?, ?, ?)');
       const blocks = new Map();
       for (const event of events) {
-        const json = encode(packEvent(event, blocks));
+        const log = event.kind === 'log_tail';
+        const json = encode(log ? logReceipt(event) : packEvent(event, blocks));
         if (event.sequence <= lastSequence) {
           const previous = this.db.prepare('SELECT event FROM events WHERE invocation_id = ? AND stream_id = ? AND sequence = ?').get(invocationId, streamId, event.sequence);
           // A retry can arrive while a legacy inline dictionary is being migrated.
@@ -343,6 +371,8 @@ export class EventStore {
         }
         if (event.sequence !== lastSequence + 1) throw new StoreError(`Event sequence gap: expected ${lastSequence + 1}`, 'FAILED_PRECONDITION', { lastSequence: committedThrough, expectedSequence: lastSequence + 1 });
         insert.run(invocationId, streamId, event.sequence, receivedAt, json);
+        if (log && this.logs) saveLog(this.db, invocation, event, receivedAt);
+        if (!log) changed = true;
         lastSequence = event.sequence;
         inserted += 1;
       }
@@ -350,7 +380,8 @@ export class EventStore {
         saveBlocks(this.db, blocks);
         this.db.prepare('UPDATE streams SET last_sequence = ? WHERE invocation_id = ? AND id = ?').run(lastSequence, invocationId, streamId);
       }
-      return { lastSequence, runKey: invocation.runKey, revision: inserted ? this.bumpRevision(invocation.runKey) : this.revision, changed: inserted > 0 };
+      // Log-only batches do not invalidate every client's full run projection.
+      return { lastSequence, runKey: invocation.runKey, revision: changed ? this.bumpRevision(invocation.runKey) : this.revision, changed };
     });
   }
 
@@ -368,12 +399,13 @@ export class EventStore {
         SELECT e.id FROM invocations i JOIN events e ON e.invocation_id = i.id
           WHERE i.run_key = ? AND (${summaryEvent})
         UNION
-        SELECT (SELECT max(e.id) FROM events e WHERE e.invocation_id = i.id)
+        SELECT (SELECT max(e.id) FROM events e WHERE e.invocation_id = i.id AND json_extract(e.event,'$.kind') <> 'log_tail')
           FROM invocations i WHERE i.run_key = ?
       ) ORDER BY id`).all(key, key)
       : this.db.prepare('SELECT events.* FROM events JOIN invocations ON invocations.id = events.invocation_id WHERE invocations.run_key = ? ORDER BY events.id').all(key);
     return rows
-      .map(row => ({ invocationId: row.invocation_id, streamId: row.stream_id, receivedAtMs: row.received_at, ...JSON.parse(row.event) }));
+      .map(row => ({ invocationId: row.invocation_id, streamId: row.stream_id, receivedAtMs: row.received_at, ...JSON.parse(row.event) }))
+      .filter(event => event.kind !== 'log_tail');
   }
 
   listRuns() {
