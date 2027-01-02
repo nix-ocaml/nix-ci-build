@@ -100,7 +100,8 @@ function evidence(store, runId, summary) {
   const terminal = new Set(events.filter(e => e.kind === 'invocation_finish' && e.terminal).map(e => e.invocationId));
   const replaced = new Set();
   const recovered = [];
-  for (const { registration, events: archive } of store.artifactReports(runId)) {
+  for (const report of store.artifactHeaders(runId)) {
+    const { registration } = report;
     const { job } = registration;
     const matches = invocations.filter(({ job: active }) => {
       if (job.checkRunId && active.checkRunId) return job.checkRunId === active.checkRunId;
@@ -116,6 +117,7 @@ function evidence(store, runId, summary) {
       replaced.add(invocationId);
       invocations[invocations.indexOf(existing)] = record;
     } else invocations.push(record);
+    const archive = summary ? report.events : store.artifactEvents(report);
     for (const event of archive) recovered.push({ ...event, invocationId, streamId: 'artifact', receivedAtMs: event.occurredAtMs });
   }
   if (replaced.size) events = events.filter(event => !replaced.has(event.invocationId));
@@ -137,6 +139,7 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
   const latest = new Map();
   const plans = new Map();
   const derivations = new Map();
+  const derivationBlocks = new Map();
   const states = new Map();
   const snapshots = new Map();
   const lastReceived = new Map();
@@ -213,6 +216,7 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
     if (!job) continue;
     job.lastEventAt = max([job.lastEventAt, seconds(event.occurredAtMs)]);
     lastReceived.set(job.key, Math.max(lastReceived.get(job.key) || 0, event.receivedAtMs));
+    if (event.derivationBlock) derivationBlocks.set(event.derivationBlock.id, event.derivationBlock);
     for (const drv of event.derivations || []) derivations.set(drv.drvPath, drv);
     for (const planned of event.matrixJobs || []) {
       const previous = plans.get(planned.id);
@@ -467,11 +471,19 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
     durationSeconds: duration(startedAt, finishedAt),
     counts, planId: rows.find(job => job.planId)?.planId || null,
   };
-  return { schemaVersion: 1, revision: store.revision, now: now / 1000, run, jobs: rows, activities: activityRows, derivations: [...derivations.values()], githubJobs: github?.jobs || [], diagnostics: [...new Set(diagnostics)] };
+  return { schemaVersion: 1, revision: store.revision, now: now / 1000, run, jobs: rows, activities: activityRows, derivations: [...derivations.values()], derivationBlocks: [...derivationBlocks.values()], githubJobs: github?.jobs || [], diagnostics: [...new Set(diagnostics)] };
 }
 
 export function projectRuns(store, options = {}) {
   const now = options.now ?? Date.now();
-  const runs = store.runIds().map(id => projectRun(store, id, { ...options, now, summary: true }).run);
+  // Resolve the viewer's allowed IDs first. Only completed workflows are
+  // independent of the heartbeat clock. Any late evidence evicts that run.
+  const runs = store.runIds().map(id => {
+    const existing = store.completedSummaries.get(id);
+    if (existing) return existing;
+    const { run } = projectRun(store, id, { ...options, now, summary: true });
+    if (run.github?.status === 'completed') store.completedSummaries.set(id, run);
+    return run;
+  });
   return { schemaVersion: 1, revision: store.revision, now: now / 1000, runs };
 }

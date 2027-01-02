@@ -84,7 +84,12 @@ export function workerName(group) {
 // Registrations, job URLs and conclusions are never taken from archive metadata.
 export async function importReport(buffer, run, jobs, { kind = 'report', planner, groupId } = {}) {
   const entries = await files(buffer, kind === 'plan' ? 'plan/' : kind === 'worker' ? 'reports/' : '');
-  const json = (path) => (entries.has(path) ? JSON.parse(entries.get(path)) : null);
+  const json = (path) => {
+    const text = entries.get(path);
+    if (text === undefined) return null;
+    entries.delete(path);
+    return JSON.parse(text);
+  };
   const manifest = json('plan/execution-plan.json');
   const planning = json('plan/planning.json');
   if (
@@ -157,7 +162,7 @@ export async function importReport(buffer, run, jobs, { kind = 'report', planner
   // Keep prior attempts out of the new attempt's measured work.
   const samePlanAttempt = !bootstrap?.attemptId || String(bootstrap.attemptId) === String(run.runAttempt);
   if (samePlanAttempt && !planner)
-    append('plan/', planning, null, normalizeManifest(manifest, { now: ms(planning.finishedAt) }));
+    append('plan/', planning, null, normalizeManifest(manifest, { now: ms(planning.finishedAt), planId }));
   const seen = new Set();
   for (const key of entries.keys()) {
     const match = workerFile.exec(key);

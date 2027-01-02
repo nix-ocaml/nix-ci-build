@@ -80,6 +80,57 @@ queues, steps, and final conclusions. The token stays on the collector. Without
 it, the UI reports observed builder state and missing heartbeats; successful
 builder invocations alone cannot establish the result of a whole workflow.
 
+## Storage and graph access
+
+GitHub Actions retains the original ZIP archives, including the complete build
+logs. The collector imports structured evidence. A fully cached run can still
+have a large execution plan because it describes every requested root, its
+inputs, output store paths and attributes, including the ones that need no work.
+
+SQLite stores stream cursors, event metadata, workflow state and report summaries.
+The plan, the combined report and the live stream can all describe the same
+derivations. The collector stores large dictionaries once as content-addressed
+Zstandard blocks and commits their references alongside the stream cursor.
+Fallback timelines are compressed separately and read only when needed.
+Archive parsing and existing database compaction run in a worker thread.
+
+The authenticated run detail API keeps small dictionaries in `derivations`.
+For each entry in `derivationBlocks`, request the same run URL with
+`?derivations=<id>` to get that JSON array. Each entry also lists its `count`.
+The server checks repository access and block membership in the requested
+run. Ordinary dashboard refreshes need no block downloads.
+
+### Optional private object storage
+
+The default installation keeps compressed blocks in SQLite. To move them to
+S3 or R2, configure a dedicated private bucket or prefix. Keep it separate
+from public package caches. Only the collector needs these settings.
+
+| Variable | Value |
+| --- | --- |
+| `NIX_CI_LIVE_GRAPH_URL` | HTTPS bucket URL including any prefix, e.g. `https://<account>.r2.cloudflarestorage.com/<bucket>/live` |
+| `NIX_CI_LIVE_GRAPH_REGION` | Signing region, defaults to `auto` for R2 |
+| `NIX_CI_LIVE_GRAPH_ACCESS_KEY_ID` | Dedicated access key with object read and write access under the prefix |
+| `NIX_CI_LIVE_GRAPH_SECRET_ACCESS_KEY` | Secret for that key |
+
+The background uploader writes `graphs/v1/<sha256>.json.zst` conditionally,
+reads it back and verifies the digest before releasing the SQLite copy. On
+failure it keeps the local copy and retries with backoff. Ingestion and run
+summaries work during an object store outage. An unavailable remote block
+returns HTTP 503 on the individual graph request.
+
+Keep the prefix private and retain its objects for the lifetime of the
+database. Restoring a database with offloaded blocks requires the same
+prefix and its objects. Rotating credentials is safe. Changing the prefix or
+disabling storage makes previously offloaded blocks unavailable.
+
+On upgrade the collector packs old records in small transactions, with
+automatic resumption on restart. The first run-list and detail requests wait
+for compaction. Health checks and event ingestion continue. Check the
+SQLite `page_count` and `freelist_count` pragmas to measure occupied versus
+reusable space. The file can stay at its previous size as SQLite reuses
+released pages for subsequent runs.
+
 ## Expose ingestion with ngrok
 
 The project's Nix shell includes ngrok. Configure your account locally from
