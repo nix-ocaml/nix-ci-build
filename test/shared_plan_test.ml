@@ -673,6 +673,17 @@ let test_shared_eval () =
 
 let test_portable_hits () =
   let open Nix_ci_build.Shared_eval in
+  let official = "https://cache.nixos.org"
+  and ours = "https://cache.test/path" in
+  check
+    (same_caches [ official ^ "/"; ours; official ] [ ours; official ])
+    "default substituter alias";
+  check
+    (not (same_caches [ official; ours ] [ ours ]))
+    "cache from a different store";
+  check
+    (not (same_caches [ ours ^ "?key=/" ] [ ours ^ "?key=" ]))
+    "query parameter changed";
   let record status =
     `Assoc
       [ "cacheStatus", `String status

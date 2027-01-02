@@ -63,6 +63,23 @@ let resolver selections =
       | Some set -> set, attr
       | None -> failwith ("Unknown evaluator set " ^ name))
 
+(* Nix's default includes https://cache.nixos.org/ even when callers also
+   configure the same binary cache without its trailing slash. *)
+let same_caches left right =
+  let canonical uri =
+    if
+      (String.starts_with ~prefix:"https://" uri
+      || String.starts_with ~prefix:"http://" uri)
+      && String.ends_with ~suffix:"/" uri
+      && not (String.contains uri '?')
+    then String.sub uri ~pos:0 ~len:(String.length uri - 1)
+    else uri
+  in
+  let keys stores =
+    List.map stores ~f:canonical |> List.sort_uniq ~cmp:String.compare
+  in
+  keys left = keys right
+
 (* A derivation can mix local and cached outputs. Only explicitly substitutable
    outputs can be assumed to exist on another machine. *)
 let substitutions record =

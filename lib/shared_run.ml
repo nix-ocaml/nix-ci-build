@@ -232,7 +232,7 @@ let plan ~sets_file ~directory ~jobs ~copy_from ~github_output env =
       if
         supports "--shallow-cache-status"
         && stores <> []
-        && unique stores = unique (Backend.substituters process_mgr)
+        && Shared_eval.same_caches stores (Backend.substituters process_mgr)
       then
         [ "--check-cache-status"
         ; "--shallow-cache-status"
@@ -245,6 +245,10 @@ let plan ~sets_file ~directory ~jobs ~copy_from ~github_output env =
         ]
       else []
     in
+    Printf.printf
+      "Planning with %d evaluator invocation(s) and %s cache checks\n%!"
+      (List.length batches)
+      (if cache_args = [] then "direct" else "batched");
     List.iteri batches ~f:(fun index (batch, args) ->
       let resolve = Shared_eval.resolver batch in
       let label =
