@@ -45,6 +45,44 @@ and imported by that consumer. Neither count estimates builds avoided.
 The [demo](../.github/workflows/shared-plan-demo.yml) exercises the reporter
 CLI directly. Its manual dispatch accepts `live-endpoint` and `report-url`.
 
+## Investigate a run
+
+- **Pipeline** follows the last job to finish back through its latest finishing
+  prerequisites. Select a job on the critical path to see its steps, or use
+  **Only show path** to filter both the timeline and its concurrency chart.
+  This uses declared dependencies and known barriers in the reusable workflow.
+  Jobs without dependency evidence stand alone. The path can change during a
+  live run. Queue time that overlaps earlier jobs counts once.
+- **Compare** separates initial runner wait from execution and breaks out
+  planner setup, builder bootstrap, evaluation, workers and cache coverage.
+  The automatic baseline is a successful earlier run of the same repository
+  and workflow with the same timing source. An earlier attempt takes
+  precedence, then the same PR, branch, default branch and latest success.
+  Choose another baseline to pin it in the link. An increase of at least
+  10 seconds **and** 10% between successful runs flags a possible regression.
+  Medians use 3 to 10 recent successes. The timeline and job breakdowns
+  overlap, so their times should not be summed.
+- **Packages** searches by package, attribute or store path, including roots
+  that never started a worker. Filter by **Uncached at planning** to find
+  missing requested outputs, even if a worker later downloaded them. Older
+  partial plans only have totals and cannot identify individual misses.
+  Select a result to compare exact input and
+  output paths, follow direct dependencies in either direction, or inspect
+  the last ten runs of that workflow. History matches the same derivation
+  path first, then a unique name or attribute on the same system. Ambiguous
+  matches stay unresolved. A changed input can explain why a derivation
+  changed. A recorded build alone cannot establish a cache miss.
+- **Diagnostics** links failed jobs to observed steps, package failures,
+  downstream jobs and runner logs. A missing report or stale heartbeat
+  stays separate from a confirmed failure.
+
+The collector indexes a graph when a viewer opens Packages. A compressed
+SQLite cache holds up to 32 MiB of disposable search data shared by identical
+graphs. Cold reads can take longer while the collector indexes private object
+storage in the background. Browsers request authorized pages and package
+details through the collector. No public bucket access or workflow changes
+are required.
+
 ## Start the local collector and visualizer
 
 Use Node 24 or newer (`nix develop` includes it):
