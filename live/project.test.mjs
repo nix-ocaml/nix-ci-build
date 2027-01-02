@@ -322,3 +322,22 @@ test('explicit scheduler blocks remain distinct from missing reports after compl
     assert.deepEqual(statuses, ['failed', 'blocked', 'incomplete']);
   } finally { f.store.close(); }
 });
+
+test('a provisional GitHub start timestamp does not count a queued job as running', () => {
+  const f = fixture();
+  try {
+    const id = f.register();
+    f.store.updateGithub(id, {
+      run: { status: 'queued', startedAt: 1000 },
+      jobs: [{ id: 'waiting', checkRunId: 'one', status: 'queued', createdAt: 1500, startedAt: 1500 }],
+    });
+    assert.equal(f.report().run.firstRunnerStartedAt, null);
+    assert.equal(f.report().githubJobs[0].startedAt, null);
+    assert.equal(f.report().jobs[0].github.createdAt, 1500);
+    f.store.updateGithub(id, {
+      run: { status: 'in_progress', startedAt: 1000 },
+      jobs: [{ id: 'waiting', checkRunId: 'one', status: 'in_progress', createdAt: 1500, startedAt: 5000 }],
+    });
+    assert.equal(f.report().run.firstRunnerStartedAt, 5);
+  } finally { f.store.close(); }
+});

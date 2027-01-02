@@ -1001,7 +1001,7 @@ function RunView({ payload, runs, now, route, navigate, paused }) {
                   run.planSummary.cached === run.planSummary.total
                   ? "All roots already cached"
                   : "Reported root request counts"
-                : `${number(metric("actualBuilds"))} actual derivation builds`
+                : `${number(metric("actualBuilds"))} derivation build${metric("actualBuilds") === 1 ? "" : "s"}`
             }
           />
           <Metric
@@ -1014,10 +1014,10 @@ function RunView({ payload, runs, now, route, navigate, paused }) {
             }
             hint={
               metric("published")
-                ? `${number(metric("published"))} paths published`
+                ? `${number(metric("published"))} path${metric("published") === 1 ? "" : "s"} published`
                 : metric("uploads") === null
                   ? "Unreported values show —"
-                  : `${number(metric("uploads"))} publications`
+                  : `${number(metric("uploads"))} publication${metric("uploads") === 1 ? "" : "s"}`
             }
           />
           <Metric
@@ -1026,9 +1026,9 @@ function RunView({ payload, runs, now, route, navigate, paused }) {
             value={attention.length + additionalWorkflowFailures}
             hint={
               githubFailures.length
-                ? `${githubFailures.length} GitHub job failures`
+                ? `${githubFailures.length} GitHub job failure${githubFailures.length === 1 ? "" : "s"}`
                 : counts.failed
-                  ? `${counts.failed} failed jobs`
+                  ? `${counts.failed} failed job${counts.failed === 1 ? "" : "s"}`
                   : counts.stale
                     ? "Check producer connectivity"
                     : "Failures or missing results"
@@ -1056,6 +1056,11 @@ function RunView({ payload, runs, now, route, navigate, paused }) {
                   size="1"
                 >
                   {number(tab.count)}
+                  {tab.value === "packages"
+                    ? tab.count === 1
+                      ? " root"
+                      : " roots"
+                    : ""}
                 </Badge>
               )}
             </Tabs.Trigger>

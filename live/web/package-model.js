@@ -34,7 +34,11 @@ export function diffDerivations(before, after) {
 
 export function packageEvidence(item, diff) {
   const plan = item.uncachedAtPlanning
-    ? "At least one requested output was missing from the planner’s cache."
+    ? item.missingOutputs?.length
+      ? item.missingOutputs.length === 1
+        ? "One requested output was missing from the planner’s cache."
+        : `${item.missingOutputs.length} requested outputs were missing from the planner’s cache.`
+      : "At least one requested output was missing from the planner’s cache."
     : item.cachedAtPlanning
       ? "The planner found every requested output for this package in cache."
       : null;
@@ -82,9 +86,15 @@ function outcomeEvidence(item, diff) {
       const { added, removed } = diff.inputs;
       const sample = shortName(added[0] || removed[0]);
       reason.push(
-        sample && sample.length <= 64
-          ? `Changes to direct inputs such as ${sample} can explain the new derivation.`
-          : "Changed direct inputs can explain the new derivation.",
+        added.length === 1 &&
+          removed.length === 1 &&
+          sample &&
+          sample.length <= 64 &&
+          shortName(removed[0]) === sample
+          ? `The only direct input that changed was ${sample}.`
+          : sample && sample.length <= 64
+            ? `Changes to direct inputs such as ${sample} can explain the new derivation.`
+            : "Changed direct inputs can explain the new derivation.",
       );
     } else if (diff.inputs)
       reason.push(
@@ -95,19 +105,15 @@ function outcomeEvidence(item, diff) {
         "The derivation changed. Direct input evidence is incomplete.",
       );
     if (diff.outputs?.added.length)
-      reason.push(
-        "The baseline outputs cannot satisfy requests for the new paths.",
-      );
+      reason.push("The new output paths differ from the baseline.");
   } else if (diff) {
     reason.push(
       "The derivation is unchanged. The runner may have lacked a usable substitute or been asked to rebuild.",
     );
   }
-  return [
-    fact,
-    ...reason,
-    item.uncachedAtPlanning || item.cachedAtPlanning
-      ? "The runner may have seen different cache contents at build time."
-      : "Cache lookup results are unavailable, so a miss cannot be confirmed.",
-  ].join(" ");
+  if (!item.cachedAtPlanning && !item.uncachedAtPlanning)
+    reason.push(
+      "Cache lookup results are unavailable, so a miss cannot be confirmed.",
+    );
+  return [fact, ...reason].join(" ");
 }

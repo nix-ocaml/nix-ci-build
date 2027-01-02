@@ -132,6 +132,10 @@ export function projectRun(store, runId, { now = Date.now(), staleAfterMs = 90_0
   const { invocations, events } = evidence(store, runId, summary);
   let planSummary = null;
   const github = store.github(runId);
+  // GitHub sometimes echoes created_at as started_at before the runner
+  // accepts a queued job. Keep that time in the queue until dispatch.
+  if (github?.jobs) github.jobs = github.jobs.map(job =>
+    ['queued', 'waiting', 'pending', 'requested'].includes(job.status) ? { ...job, startedAt: null } : job);
   const diagnostics = [];
   const jobs = new Map(invocations.map(invocation => [invocation.invocationId, newJob(invocation)]));
   const activityRows = [];

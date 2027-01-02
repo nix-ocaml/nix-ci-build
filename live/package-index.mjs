@@ -44,8 +44,8 @@ export class Recent {
 // A graph can occur in many runs with different outcomes. Persist its search
 // fields, locations and inverse edges once. Output paths and forward edges
 // stay in the original blocks. Ordinals are local to this exact dictionary.
-export function graphKey(blocks, inline) {
-  return digest(JSON.stringify([blocks, inline]));
+export function graphKey(blocks, inline, plannerCount) {
+  return digest(JSON.stringify([blocks, inline, plannerCount]));
 }
 
 function catalog(rows, roots = rows.filter(row => row.attributes.length).length) {
@@ -137,9 +137,9 @@ export class PackageIndex {
     return block.find(item => item.drvPath === row.drvPath);
   }
 
-  async build({ key, blocks, inline }) {
+  async build({ key, blocks, inline, plannerCount }) {
     const builder = new Builder();
-    builder.add(inline, null, Buffer.byteLength(JSON.stringify(inline)));
+    builder.add(inline.slice(0, plannerCount), null, Buffer.byteLength(JSON.stringify(inline)));
     // One plan at a time. Preserve block order even if R2 finishes requests
     // out of order. Let health checks and ingestion run between small batches.
     for (let i = 0; i < blocks.length; i += 4) {
@@ -148,6 +148,7 @@ export class PackageIndex {
       const data = await Promise.all(batch.map(id => this.read(id)));
       data.forEach((bytes, j) => builder.add(JSON.parse(bytes), i + j, bytes.length));
     }
+    builder.add(inline.slice(plannerCount), null, 0);
     await yieldTurn();
     const result = catalog(builder.finish());
     const pages = [];
@@ -175,7 +176,7 @@ export class PackageIndex {
   }
 
   lookup(source, historyPath) {
-    const { key, blocks, inline } = source;
+    const { key, blocks, inline, plannerCount } = source;
     const hit = this.hot.get(key);
     if (hit) return { catalog: hit };
     if (this.pending.has(key)) return { pending: true };
@@ -221,7 +222,7 @@ export class PackageIndex {
     this.pending.add(key);
     this.queue = this.queue.then(() => {
       this.signal.throwIfAborted();
-      return this.build({ key, blocks, inline });
+      return this.build({ key, blocks, inline, plannerCount });
     }).catch(() => this.failures.set(key, Date.now() + 30000, 1))
       .finally(() => this.pending.delete(key));
     return { pending: true };

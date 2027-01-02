@@ -117,3 +117,28 @@ test("cache explanations use individual outcomes and keep mixed evidence visible
   assert.match(describe("failed", ["build"]), /reuse is unconfirmed/);
   assert.match(describe("planned"), /No package-level/);
 });
+
+test("one replacement of the same named input identifies the changed derivation", () => {
+  const diff = diffDerivations(
+    {
+      drvPath: "before.drv",
+      dependencies: [
+        "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source.drv",
+        "lib.drv",
+      ],
+    },
+    {
+      drvPath: "after.drv",
+      dependencies: [
+        "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-source.drv",
+        "lib.drv",
+      ],
+    },
+  );
+  const evidence = packageEvidence(
+    { status: "built", uncachedAtPlanning: true, missingOutputs: ["/out"] },
+    diff,
+  );
+  assert.match(evidence, /One requested output was missing/);
+  assert.match(evidence, /only direct input that changed was source/);
+});

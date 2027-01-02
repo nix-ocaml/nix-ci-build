@@ -12,6 +12,8 @@ const byName = (a, b) => compare(a.name, b.name) || compare(a.system, b.system) 
 function projectedSource(store, runId, options) {
   const observations = new Map();
   const availability = new Map();
+  const plannerInline = new Map();
+  const plannerBlocks = new Set();
   function readPlan(event) {
     const cache = event.labels?.rootCache;
     if (event.kind !== 'plan' || !cache || !/^[01,-]+$/.test(cache)) return;
@@ -31,6 +33,13 @@ function projectedSource(store, runId, options) {
     ...options,
     onPackageEvent(event, job) {
       readPlan(event);
+      // A worker can repeat a subset of the plan without its attributes or
+      // cache information. Prefer the planner regardless of arrival order or
+      // whether the smaller report was stored inline.
+      if (event.kind === 'plan' && (event.labels?.rootCache || ['plan', 'planning', 'planner'].includes(job.kind))) {
+        if (event.derivationBlock) plannerBlocks.add(event.derivationBlock.id);
+        for (const row of event.derivations || []) plannerInline.set(row.drvPath, row);
+      }
       for (const group of event.matrixJobs || []) {
         for (const path of group.roots || []) observation(path).system ||= group.system;
       }
@@ -67,8 +76,10 @@ function projectedSource(store, runId, options) {
     item.durationSeconds = measurement?.kind === row.kind && measurement.jobKey === row.jobKey
       ? measurement.seconds : row.durationSeconds;
   }
-  const { run, derivations: inline } = report;
-  const blocks = report.derivationBlocks.map(block => block.id);
+  const { run } = report;
+  const blocks = [...new Set([...plannerBlocks, ...report.derivationBlocks.map(block => block.id)])];
+  const inline = [...plannerInline.values(), ...report.derivations.filter(item => !plannerInline.has(item.drvPath))];
+  const plannerCount = plannerInline.size;
   // A complete stream from an older reporter can predate root-level cache
   // evidence. A saved planner report for that exact plan can supply it.
   if (!availability.size && run.planId && report.jobs.some(job => job.source === 'live')) {
@@ -79,7 +90,7 @@ function projectedSource(store, runId, options) {
       if (availability.size) break;
     }
   }
-  return { key: graphKey(blocks, inline), blocks, inline, observations, availability, plan: run.planSummary,
+  return { key: graphKey(blocks, inline, plannerCount), blocks, inline, plannerCount, observations, availability, plan: run.planSummary,
     receiving: run.telemetryStatus === 'receiving', startedAt: run.startedAt };
 }
 
@@ -98,13 +109,14 @@ function describe(view, row) {
   // catalog of attributed roots is accounted for and every one was cached.
   const allCached = view.plan?.total > 0 && view.plan.cached === view.plan.total && view.catalog.roots === view.plan.total;
   const cachedAtPlanning = !uncachedAtPlanning && (entry ? entry.includes('1') : allCached && !!row.attributes?.length);
+  const pending = view.receiving && (observed || attributes.length);
   return {
     drvPath,
     name: row.name || observed?.name || drvPath.split('/').at(-1),
     attributes,
     system: row.system || observed?.system || null,
     cachedAtPlanning, uncachedAtPlanning,
-    status: observed?.status || (cachedAtPlanning ? 'cached' : uncachedAtPlanning ? 'uncached' : view.receiving ? 'planned' : 'unknown'),
+    status: observed?.status || (cachedAtPlanning ? 'cached' : uncachedAtPlanning ? 'uncached' : pending ? 'planned' : 'unknown'),
     jobKey: observed?.jobKey || null,
     durationSeconds: observed?.durationSeconds ?? null,
     evidence: observed?.evidence || [],

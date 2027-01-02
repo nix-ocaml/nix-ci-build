@@ -304,3 +304,29 @@ test('partial cache evidence follows requested outputs across plan blocks withou
   store.saveArtifact(old.id, 1, [{ registration: archive, events: events(saved) }]);
   assert.equal((await query(old, { package: 'pkg-137' })).package.uncachedAtPlanning, true);
 });
+
+test('worker plans cannot hide planner attributes or an uncached root', async t => {
+  const store = new EventStore(':memory:', { now });
+  t.after(() => store.close());
+  const { query, idle } = explorer(store);
+  const root = pkg('root', 'tool', ['sets.linux.tool']);
+  const workerRoot = { ...root, attributes: [] };
+  const padding = Array.from({ length: 100 }, (_, i) => pkg('dep' + i));
+  for (const [id, packPlanner, packWorker] of [[1, true, false], [2, false, true], [3, true, true], [4, false, false]]) {
+    const worker = { kind: 'plan', derivations: [workerRoot, ...(packWorker ? padding : [])] };
+    const planner = { kind: 'plan', derivations: [root, ...(packPlanner ? padding : [])],
+      labels: { rootCache: '0' + (packPlanner ? ','.repeat(padding.length) : '') } };
+    const run = publish(store, id, [
+      ...(packWorker ? [worker, planner] : [planner, worker]),
+      { kind: 'activity_snapshot', activityType: 'build', drvPath: root.drvPath, status: 'built', durationSeconds: 259 },
+    ]);
+    const params = { packages: '', status: 'uncached' };
+    await query(run, params);
+    await idle();
+    const result = await query(run, params);
+    assert.equal(result.matched, 1);
+    assert.deepEqual(result.items[0].attributes, root.attributes);
+    assert.equal(result.items[0].status, 'built');
+    assert.deepEqual((await query(run, { package: root.drvPath })).package.missingOutputs, root.outputs);
+  }
+});
