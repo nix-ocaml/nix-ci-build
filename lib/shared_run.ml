@@ -211,92 +211,128 @@ let plan ~sets_file ~directory ~jobs ~copy_from ~github_output env =
     let errors = ref []
     and records = ref []
     and shallow = ref Plan.empty in
-    let requests =
-      List.mapi sets ~f:(fun index set ->
+    let selections =
+      List.map sets ~f:(fun set ->
         let id = required_string "set.id" (Json.member "id" set) in
         let flake = required_string "set.flake" (Json.member "flake" set) in
         Printf.printf "Evaluating %s (%s)\n%!" id flake;
-        let roots = ref [] in
-        let on_stdout line =
-          try
-            let record = Yojson.Safe.from_string line in
-            let attr = Json.string (Json.member "attr" record) in
-            if Json.member "error" record <> `Null
-            then
-              errors :=
-                `Assoc
-                  [ "set", `String id
-                  ; "attr", `String attr
-                  ; "error", Json.member "error" record
-                  ]
-                :: !errors
-            else
-              let drv_path =
-                required_string
-                  "evaluated drvPath"
-                  (Json.member "drvPath" record)
-              in
-              roots := { Plan.drv_path; outputs = [ "*" ] } :: !roots;
-              let node : Plan.node =
-                { drv_path
-                ; name = Json.string (Json.member "name" record)
-                ; system = Json.string (Json.member "system" record)
-                ; inputs = []
-                ; allow_substitutes = true
-                ; outputs =
-                    List.map
-                      (Json.assoc (Json.member "outputs" record))
-                      ~f:(fun (name, value) ->
-                        ( name
-                        , match value with
-                          | `String value -> Some value
-                          | _ -> None ))
-                }
-              in
-              shallow := Plan.merge !shallow (Plan.of_nodes [ node ]);
-              records :=
-                `Assoc
-                  [ "set", `String id
-                  ; "flake", `String flake
-                  ; "attr", `String attr
-                  ; "drvPath", `String drv_path
-                  ]
-                :: !records
-          with
-          | exn ->
+        Shared_eval.selection id flake)
+    in
+    let help = (Backend.run process_mgr [ "nix-eval-jobs"; "--help" ]).stdout in
+    let supports sub = Json.contains ~sub help in
+    let batches =
+      match Shared_eval.batch selections with
+      | Some args when supports "--select" -> [ selections, args ]
+      | _ ->
+        List.map selections ~f:(fun (s : Shared_eval.selection) ->
+          [ s ], [ "--flake"; s.flake ])
+    in
+    let hints = Hashtbl.create 1024 in
+    let cache_args =
+      if
+        supports "--shallow-cache-status"
+        && stores <> []
+        && unique stores = unique (Backend.substituters process_mgr)
+      then
+        [ "--check-cache-status"
+        ; "--shallow-cache-status"
+        ; "--option"
+        ; "substituters"
+        ; String.concat ~sep:" " stores
+        ; "--option"
+        ; "narinfo-cache-negative-ttl"
+        ; "0"
+        ]
+      else []
+    in
+    List.iteri batches ~f:(fun index (batch, args) ->
+      let resolve = Shared_eval.resolver batch in
+      let label =
+        String.concat
+          ~sep:", "
+          (List.map batch ~f:(fun (s : Shared_eval.selection) -> s.id))
+      in
+      let on_error message =
+        errors :=
+          `Assoc [ "set", `String label; "error", `String message ] :: !errors
+      in
+      let on_stdout line =
+        try
+          let record = Yojson.Safe.from_string line in
+          let set, attr = resolve (Json.string (Json.member "attr" record)) in
+          let id = set.id
+          and flake = set.flake in
+          if Json.member "error" record <> `Null
+          then
             errors :=
               `Assoc
-                [ "set", `String id; "error", `String (Printexc.to_string exn) ]
+                [ "set", `String id
+                ; "attr", `String attr
+                ; "error", Json.member "error" record
+                ]
               :: !errors
-        in
-        let gc_set = Filename.concat gc_dir (string_of_int index) in
-        Json.mkdir gc_set;
-        let result =
-          Backend.run
-            process_mgr
-            ~capture:false
-            ~on_stdout
-            ~log_path:
-              (Filename.concat logs (Printf.sprintf "evaluation-%d.log" index))
-            [ "nix-eval-jobs"
-            ; "--gc-roots-dir"
-            ; gc_set
-            ; "--force-recurse"
-            ; "--workers"
-            ; string_of_int jobs
-            ; "--flake"
-            ; flake
-            ]
-        in
-        if not (Backend.successful result)
-        then
-          errors :=
-            `Assoc
-              [ "set", `String id; "error", `String (Backend.error result) ]
-            :: !errors;
-        (* Keep indirect GC roots at their registered paths until the bundle is
-           exported. Moving the symlinks would invalidate that protection. *)
-        { Shared_plan.id; roots = List.sort_uniq !roots ~cmp:Stdlib.compare })
+          else
+            let drv_path =
+              required_string "evaluated drvPath" (Json.member "drvPath" record)
+            in
+            set.roots <- { Plan.drv_path; outputs = [ "*" ] } :: set.roots;
+            if cache_args <> []
+            then
+              List.iter (Shared_eval.substitutions record) ~f:(fun path ->
+                Hashtbl.replace hints path ());
+            let node : Plan.node =
+              { drv_path
+              ; name = Json.string (Json.member "name" record)
+              ; system = Json.string (Json.member "system" record)
+              ; inputs = []
+              ; allow_substitutes = true
+              ; outputs =
+                  List.map
+                    (Json.assoc (Json.member "outputs" record))
+                    ~f:(fun (name, value) ->
+                      ( name
+                      , match value with
+                        | `String value -> Some value
+                        | _ -> None ))
+              }
+            in
+            shallow := Plan.merge !shallow (Plan.of_nodes [ node ]);
+            records :=
+              `Assoc
+                [ "set", `String id
+                ; "flake", `String flake
+                ; "attr", `String attr
+                ; "drvPath", `String drv_path
+                ]
+              :: !records
+        with
+        | exn -> on_error (Printexc.to_string exn)
+      in
+      let gc_set = Filename.concat gc_dir (string_of_int index) in
+      Json.mkdir gc_set;
+      let result =
+        Backend.run
+          process_mgr
+          ~capture:false
+          ~on_stdout
+          ~log_path:
+            (Filename.concat logs (Printf.sprintf "evaluation-%d.log" index))
+          ([ "nix-eval-jobs"
+           ; "--gc-roots-dir"
+           ; gc_set
+           ; "--force-recurse"
+           ; "--workers"
+           ; string_of_int jobs
+           ]
+          @ cache_args
+          @ args)
+      in
+      if not (Backend.successful result) then on_error (Backend.error result));
+    let requests =
+      List.map selections ~f:(fun (set : Shared_eval.selection) ->
+        { Shared_plan.id = set.id
+        ; roots = List.sort_uniq set.roots ~cmp:Stdlib.compare
+        })
     in
     Json.atomic_write
       (Filename.concat directory "evaluation.json")
@@ -330,7 +366,22 @@ let plan ~sets_file ~directory ~jobs ~copy_from ~github_output env =
       else Plan.merge !shallow (Backend.graph process_mgr ~recursive:false drvs)
     in
     let root_paths = unique (List.concat_map roots ~f:(selected root_graph)) in
-    let available = probe process_mgr ~log_dir:logs stores root_paths in
+    let unresolved =
+      List.filter root_paths ~f:(fun p -> not (Hashtbl.mem hints p))
+    in
+    Printf.printf
+      "Evaluator confirmed %d of %d outputs in shared caches, checking %d \
+       directly\n\
+       %!"
+      (List.length root_paths - List.length unresolved)
+      (List.length root_paths)
+      (List.length unresolved);
+    let available = probe process_mgr ~log_dir:logs stores unresolved in
+    let cached =
+      Plan.Cached { references = []; download_size = None; nar_size = None }
+    in
+    List.iter root_paths ~f:(fun p ->
+      if Hashtbl.mem hints p then Hashtbl.replace available p cached);
     let checked = Hashtbl.create (List.length root_paths) in
     List.iter root_paths ~f:(fun path -> Hashtbl.replace checked path ());
     let missing_roots =

@@ -629,12 +629,77 @@ let test_invalid_saved_plans () =
            ]
        })
 
+let test_shared_eval () =
+  let open Nix_ci_build.Shared_eval in
+  let first = selection "native" ".#hydraJobs.x86_64-linux.build_5_5" in
+  let second = selection "id\"; builtins.abort" ".#cross" in
+  let sets = [ first; second ] in
+  check
+    (batch sets
+    = Some
+        [ "--select"
+        ; "flake: { set0 = \
+           flake.outputs.\"hydraJobs\".\"x86_64-linux\".\"build_5_5\"; set1 = \
+           flake.outputs.\"cross\"; }"
+        ; "--flake"
+        ; "."
+        ])
+    "set identifiers must not become code";
+  List.iter
+    (fun ref_ ->
+       check
+         (batch [ first; selection "b" ref_ ] = None)
+         ("unsafe batch " ^ ref_))
+    [ "path:elsewhere#cross"
+    ; ".#foo.\"bar.baz\""
+    ; ".#"
+    ; ".#a..b"
+    ; ".#a;"
+    ; ".#$" ^ "{abort}"
+    ; ".#p^dev"
+    ];
+  check (batch [ second ] = None) "single reference";
+  let resolve = resolver sets in
+  check
+    (resolve "set0.nested.\"a.b\"" = (first, "nested.\"a.b\""))
+    "nested attr";
+  check (resolve "set1" = (second, "")) "direct derivation";
+  check
+    (resolver [ second ] "set0.user" = (second, "set0.user"))
+    "plain selector";
+  match resolve "set2.missing" with
+  | exception Failure _ -> ()
+  | _ -> failwith "unmapped set silently accepted"
+
+let test_portable_hits () =
+  let open Nix_ci_build.Shared_eval in
+  let record status =
+    `Assoc
+      [ "cacheStatus", `String status
+      ; ( "outputs"
+        , `Assoc [ "out", `String (out "local"); "dev", `String (out "remote") ]
+        )
+      ; "neededSubstitutes", `List [ `String (out "remote") ]
+      ]
+  in
+  check
+    (substitutions (record "cached") = [ out "remote" ])
+    "mixed local and remote outputs";
+  List.iter
+    (fun status -> check (substitutions (record status) = []) "partial status")
+    [ "local"; "notBuilt"; "unknown" ];
+  check
+    (substitutions (`Assoc [ "cacheStatus", `String "cached" ]) = [])
+    "no output evidence"
+
 let () =
   List.iter
     (fun (name, test) ->
        test ();
        Printf.printf "shared_plan: %s passed\n%!" name)
-    [ "hidden diamond", test_hidden_diamond
+    [ "batched evaluation", test_shared_eval
+    ; "portable cache hits", test_portable_hits
+    ; "hidden diamond", test_hidden_diamond
     ; "compiler identity", test_compiler_identity_not_names
     ; "request aliases", test_aliases_are_one_consumer
     ; "multiple outputs", test_multiple_outputs_one_owner
