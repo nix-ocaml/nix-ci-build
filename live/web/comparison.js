@@ -99,6 +99,10 @@ export function selectBaseline(run, runs, requestedId) {
 export function automaticBaseline(run, prior) {
   const history = prior.filter((other) => comparable(run, other));
   return (
+    history.find(
+      (item) =>
+        run.baseSha && !item.pullRequest && item.commitSha === run.baseSha,
+    ) ||
     history.find((item) => sameRun(run, item)) ||
     history.find((item) => samePR(run, item)) ||
     history.find((item) => sameBranch(run, item)) ||

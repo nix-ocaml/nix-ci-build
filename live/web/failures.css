@@ -6,8 +6,8 @@
 }
 .failure-summary,
 .failure-list header,
-.failure-evidence > div,
-.failure-list details > div {
+.failure-package,
+.failure-list article > details > div {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -36,26 +36,26 @@
 }
 .failure-evidence {
   margin-top: 10px;
-  max-height: 220px;
+  max-height: max(400px, 55vh);
   overflow: auto;
 }
-.failure-evidence > div {
+.failure-package {
   border-left: 2px solid var(--red-8);
   background: var(--surface-subtle);
   font-size: 12px;
   padding: 5px 10px;
 }
-.failure-evidence span {
+.failure-package span {
   color: var(--ui-text-secondary);
 }
-.failure-evidence code {
+.failure-package code {
   flex: 1 1 120px;
 }
 .failure-list summary {
   cursor: pointer;
   color: var(--report-accent);
 }
-.failure-list details > div {
+.failure-list article > details > div {
   margin-top: 6px;
 }
 .failure-list button {

@@ -35,6 +35,11 @@ export class ConnectionStore {
         id TEXT PRIMARY KEY, installation_id TEXT NOT NULL REFERENCES connection_installations(id),
         full_name TEXT NOT NULL, private INTEGER NOT NULL, verified_at INTEGER NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS connection_check_grants (
+        repository_id TEXT PRIMARY KEY REFERENCES connection_repositories(id) ON DELETE CASCADE,
+        installation_id TEXT NOT NULL REFERENCES connection_installations(id),
+        granted_at INTEGER NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS connection_user_installations (
         user_id TEXT NOT NULL REFERENCES connection_users(id),
         installation_id TEXT NOT NULL REFERENCES connection_installations(id),
@@ -141,10 +146,35 @@ export class ConnectionStore {
     // not evidence of access to the new owner's private repository.
     this.db.prepare(`DELETE FROM connection_user_repositories WHERE repository_id=? AND EXISTS
       (SELECT 1 FROM connection_repositories WHERE id=? AND installation_id<>?)`).run(String(repository.id), String(repository.id), String(installationId));
+    this.db.prepare('DELETE FROM connection_check_grants WHERE repository_id=? AND installation_id<>?')
+      .run(String(repository.id), String(installationId));
     this.db.prepare(`INSERT INTO connection_repositories VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET installation_id=excluded.installation_id, full_name=excluded.full_name,
       private=excluded.private, verified_at=excluded.verified_at`)
       .run(String(repository.id), String(installationId), repository.full_name.toLowerCase(), repository.private ? 1 : 0, this.now());
+  }
+
+  // Only installation inventory, signed lifecycle events and App-authenticated
+  // repository verification can establish this grant. A user's OAuth inventory
+  // never does. Keep the first observation across scans and collector restarts.
+  updateCheckGrants(installation) {
+    const id = String(installation.id);
+    if (installation.permissions?.checks !== 'write' || installation.suspended_at) {
+      return this.db.prepare('DELETE FROM connection_check_grants WHERE installation_id=?').run(id).changes > 0;
+    }
+    return this.db.prepare(`INSERT OR IGNORE INTO connection_check_grants
+      SELECT r.id, r.installation_id, ? FROM connection_repositories r
+      JOIN connection_installations i ON i.id=r.installation_id WHERE r.installation_id=? AND i.status='active'`)
+      .run(this.now(), id).changes > 0;
+  }
+
+  checkGrant({ repositoryId, repository, startedAtMs }) {
+    if (!Number.isFinite(startedAtMs) || typeof repository !== 'string') return null;
+    return this.db.prepare(`SELECT g.installation_id FROM connection_check_grants g
+      JOIN connection_repositories r ON r.id=g.repository_id AND r.installation_id=g.installation_id
+      JOIN connection_installations i ON i.id=g.installation_id
+      WHERE r.id=? AND r.full_name=? AND i.status='active' AND g.granted_at<=?`)
+      .get(String(repositoryId), repository, startedAtMs)?.installation_id || null;
   }
 
   replaceInventory(snapshot) {
@@ -165,11 +195,13 @@ export class ConnectionStore {
         });
         this.upsertInstallation(installation);
         const status = installation.suspended_at ? 'suspended' : 'active';
-        if (previous?.status !== status || removed.length || updated) {
+        const membershipChanged = previous?.status !== status || removed.length || updated;
+        if (membershipChanged) {
           this.invalidateInstallation(id, { status, removedRepositoryIds: removed, transaction: false });
-          changed.push(id);
         }
         for (const repository of repositories) this.upsertRepository(id, repository);
+        const grantsChanged = this.updateCheckGrants(installation);
+        if (grantsChanged || membershipChanged) changed.push(id);
       }
       for (const id of pending) {
         this.invalidateInstallation(id, { status: 'deleted', transaction: false });
@@ -237,6 +269,7 @@ export class ConnectionStore {
         (SELECT user_id FROM connection_user_installations WHERE installation_id=?)`).run(String(id));
       if (status) this.db.prepare('UPDATE connection_installations SET status=?, updated_at=? WHERE id=?').run(status, this.now(), String(id));
       if (status === 'deleted' || status === 'suspended') {
+        this.db.prepare('DELETE FROM connection_check_grants WHERE installation_id=?').run(String(id));
         this.db.prepare('DELETE FROM connection_user_repositories WHERE repository_id IN (SELECT id FROM connection_repositories WHERE installation_id=?)').run(String(id));
       }
       for (const repositoryId of removedRepositoryIds) this.db.prepare('DELETE FROM connection_repositories WHERE id=? AND installation_id=?').run(String(repositoryId), String(id));

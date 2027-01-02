@@ -99,6 +99,27 @@ function invoke(client, method, body, token) {
   return new Promise((resolve, reject) => client[method](body, metadata, { deadline: Date.now() + 5000 }, (error, value) => error ? reject(error) : resolve(value)));
 }
 
+test('log views require a current GitHub session and access to the exact repository', async t => {
+  const f = await fixture(t);
+  const client = new ReportingClient(f.collector.grpcAddress, grpc.credentials.createInsecure());
+  t.after(() => client.close());
+  const token = await f.reporterToken();
+  const registered = await invoke(client, 'registerInvocation', { invocationId: 'alpha-logs', run: {
+    repository: 'team/alpha', repositoryId: '1', runId: '22', runAttempt: 1,
+  }, job: { jobId: 'build', checkRunId: '33' } }, token);
+  assert.equal(registered.acceptsLogChunks, true);
+  const drvPath = '/nix/store/' + 'a'.repeat(32) + '-hello.drv';
+  await invoke(client, 'publish', { invocationId: 'alpha-logs', streamId: 'stream',
+    events: [{ sequence: 1, kind: 'log_chunk', occurredAtMs: 1000, drvPath, logOffset: 0, logChunk: Buffer.from('private output') }] }, token);
+  const url = '/api/runs/' + encodeURIComponent(registered.runKey) + '?log=' + encodeURIComponent(drvPath);
+  assert.equal((await f.request(url)).status, 401);
+  const alice = await f.login('alice'), bob = await f.login('bob');
+  assert.equal((await f.request(url, { headers: { cookie: bob.cookie } })).status, 404);
+  assert.equal((await f.request(url + '&download=1', { headers: { cookie: bob.cookie } })).status, 404);
+  const result = await f.request(url, { headers: { cookie: alice.cookie } });
+  assert.equal((await result.json()).log.text, 'private output');
+});
+
 test('external listeners require GitHub with HTTPS and OIDC', async () => {
   const host = '0.0.0.0';
   const auth = { mode: 'oidc' };

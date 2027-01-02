@@ -45,7 +45,7 @@ export class Recent {
 // fields, locations and inverse edges once. Output paths and forward edges
 // stay in the original blocks. Ordinals are local to this exact dictionary.
 export function graphKey(blocks, inline, plannerCount) {
-  return digest(JSON.stringify([blocks, inline, plannerCount]));
+  return digest(JSON.stringify([2, blocks, inline, plannerCount]));
 }
 
 function catalog(rows, roots = rows.filter(row => row.attributes.length).length) {
@@ -70,8 +70,11 @@ class Builder {
       this.edges += dependencies.length;
       if (this.edges > 524288 || this.rows.length >= 65536) throw new Error('Too many package edges or nodes');
       const row = { drvPath, name, system, attributes, block, offset };
+      if (definition.identities?.length) row.identities = definition.identities;
       this.rows.push(row);
-      for (const path of new Set(dependencies)) {
+      const inputs = new Set(dependencies);
+      row.inputCount = inputs.size;
+      for (const path of inputs) {
         const parents = this.parents.get(path) || [];
         parents.push(row);
         this.parents.set(path, parents);
@@ -203,7 +206,7 @@ export class PackageIndex {
           WHERE id = ? AND last_path >= ? ORDER BY page LIMIT 1`).get(key, historyPath);
         if (page) {
           const result = catalog(decode(page), page.roots);
-          if (result.byPath.has(historyPath)) return { catalog: result };
+          if (result.byPath.has(historyPath)) return { catalog: result, partial: true };
           size = 0;
         }
       }

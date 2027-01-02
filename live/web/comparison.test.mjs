@@ -52,6 +52,15 @@ test("automatic comparison prefers an earlier attempt, PR, branch, then default 
   );
 });
 
+test("PR comparisons prefer a successful push at the base SHA and respect a pinned comparison", () => {
+  const current = run(10, { pullRequest: 23, baseSha: "base" });
+  const base = run(1, { branch: "main", commitSha: "base" });
+  const previous = run(8, { pullRequest: 23 });
+  const history = [base, previous, run(9, { branch: "main" })];
+  assert.equal(selectBaseline(current, history, ""), base);
+  assert.equal(selectBaseline(current, history, previous.id), previous);
+});
+
 test("a baseline link only selects a completed allowed run in this workflow", () => {
   const current = run(10);
   const previous = run(1, { repository: "team/old-name" });

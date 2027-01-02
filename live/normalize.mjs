@@ -66,11 +66,16 @@ export function sourceLabels(raw, source, sequence) {
   });
 }
 
-function derivation(node, drvPath = node.drvPath, attributes = node.attrs) {
+function derivation(node, drvPath = node.drvPath, attributes = node.attrs, identities) {
+  const inputs = Array.isArray(node.inputs) ? node.inputs.filter(input => input.drvPath) : null;
+  const selected = inputs ? inputs.map(input => input.outputs) : Object.values(node.inputDrvs || {});
   return compact({
     drvPath: text(drvPath), name: text(node.name), system: text(node.system),
     outputs: Array.isArray(node.outputs) ? strings(node.outputs) : strings(Object.values(node.outputs || {})),
-    dependencies: Array.isArray(node.inputs) ? node.inputs.map(input => text(input.drvPath)).filter(Boolean) : Object.keys(node.inputDrvs || {}),
+    outputNames: node.outputs && !Array.isArray(node.outputs) ? Object.keys(node.outputs) : undefined,
+    dependencies: inputs ? inputs.map(input => text(input.drvPath)) : Object.keys(node.inputDrvs || {}),
+    inputOutputs: selected.length && selected.every(Array.isArray) ? selected.map(outputs => ({ outputs: strings(outputs) })) : undefined,
+    identities,
     attributes: strings(attributes),
   });
 }
@@ -88,9 +93,21 @@ export function normalizeManifest(manifest, { source = 'execution-plan.json', no
     stages.set(id, result);
     return result;
   };
-  const attributes = new Map();
-  for (const item of manifest.attributes || []) {
-    if (item.drvPath && item.attr) attributes.set(item.drvPath, [...(attributes.get(item.drvPath) || []), item.attr]);
+  const attributes = new Map(), identities = new Map();
+  const requests = new Map((manifest.plan.requests || []).map(request =>
+    [request.id, new Map((request.roots || []).map(root => [root.drvPath, root.outputs]))]));
+  for (const { drvPath, attr, set } of manifest.attributes || []) {
+    // An empty attribute selects a flake reference that is itself a
+    // derivation. Keep the empty key distinct from any named child.
+    if (!drvPath || typeof attr !== 'string' || (!attr && !set)) continue;
+    if (!attributes.has(drvPath)) attributes.set(drvPath, []);
+    attributes.get(drvPath).push(attr || set);
+    // Never truncate identity keys or send arbitrary flake URLs (which can
+    // include credentials). Keep the set's requested outputs for each alias.
+    if (typeof set !== 'string' || !set || set.length > 1024 || attr.length > 1024) continue;
+    if (!identities.has(drvPath)) identities.set(drvPath, []);
+    const outputs = requests.get(set)?.get(drvPath);
+    identities.get(drvPath).push({ set, attr, ...compact({ outputs: outputs && strings(outputs) }) });
   }
   const matrixJobs = manifest.plan.groups.map(group => ({
     id: text(group.id), name: strings(group.consumers).join(' / ') || text(group.id),
@@ -100,7 +117,7 @@ export function normalizeManifest(manifest, { source = 'execution-plan.json', no
     roots: (group.roots || []).map(root => text(root.drvPath)).filter(Boolean), planId,
     matrix: { group: text(group.id), system: text(group.system) },
   }));
-  const definitions = Object.entries(manifest.graph).map(([path, node]) => derivation(node, path, attributes.get(path)));
+  const definitions = Object.entries(manifest.graph).map(([path, node]) => derivation(node, path, attributes.get(path), identities.get(path)));
   const cached = new Set(manifest.cachedPaths || []);
   const roots = new Map();
   for (const request of manifest.plan.requests || []) {
@@ -117,14 +134,14 @@ export function normalizeManifest(manifest, { source = 'execution-plan.json', no
   // event header so graph blocks still deduplicate. One field per definition,
   // one character per output in its original order (1 hit, 0 absent, - unused).
   function planEvent(derivations) {
-    const event = { ...base, kind: 'plan', derivations };
+    const event = { ...base, kind: 'plan', derivations, labels: { ...base.labels, dictionaryVersion: '2' } };
     if (!roots.size || !Array.isArray(manifest.cachedPaths)) return event;
     const rootCache = derivations.map(({ drvPath, outputs }) => {
       const paths = roots.get(drvPath);
       if (!paths?.size || [...paths].some(path => !path || !outputs.includes(path))) return '';
       return outputs.map(path => !paths.has(path) ? '-' : cached.has(path) ? '1' : '0').join('');
     }).join(',');
-    if (rootCache.length <= 2048 && /[01]/.test(rootCache)) event.labels = { ...base.labels, rootCache };
+    if (rootCache.length <= 2048 && /[01]/.test(rootCache)) event.labels.rootCache = rootCache;
     return event;
   }
   return [
@@ -240,13 +257,19 @@ export function normalizeSnapshot(snapshot, { source = 'results.json', now = Dat
 const eventNames = new Set(['events.jsonl', 'execution-events.jsonl', 'scheduler-events.jsonl']);
 const snapshotNames = new Set(['results.json', 'execution-plan.json']);
 
-// A tailer follows only structured reports. It never reads logs, arbitrary
-// environment files, or symlinks, and it records existing offsets before spawn
-// so a reused report directory cannot manufacture a new successful attempt.
+// Record existing offsets before spawn so a reused report directory cannot
+// manufacture a successful attempt. An optional, separate log watcher accepts
+// only derivations observed in fresh structured reports.
 export class ReportWatcher {
-  constructor({ directories, emit, intervalMs = 150, onWarning = () => {} }) {
+  constructor({ directories, emit, logs, intervalMs = 150, onWarning = () => {} }) {
     this.directories = [...new Set(directories.map(directory => resolve(directory)))];
-    this.emit = emit;
+    this.logs = logs;
+    this.emit = event => {
+      // Log bytes come exclusively from files observed by LogWatcher.
+      if (event.kind === 'log_chunk') return;
+      logs?.observe(event);
+      return emit(event);
+    };
     this.intervalMs = intervalMs;
     this.onWarning = onWarning;
     this.files = new Map();
@@ -277,6 +300,7 @@ export class ReportWatcher {
   }
 
   async initialize() {
+    await this.logs?.initialize();
     for (const [path, source] of await this.listFiles()) {
       const metadata = await stat(path);
       if (eventNames.has(basename(path))) {
@@ -304,7 +328,7 @@ export class ReportWatcher {
     return this;
   }
 
-  poll() {
+  poll(final = false) {
     const task = this.serial.then(async () => {
       for (const [path, source] of await this.listFiles()) {
         try {
@@ -314,6 +338,7 @@ export class ReportWatcher {
           if (error.code !== 'ENOENT') this.onWarning('A structured report could not be read; the local report remains available.');
         }
       }
+      await this.logs?.poll(final);
     });
     this.serial = task.catch(() => {});
     return task;
@@ -390,6 +415,6 @@ export class ReportWatcher {
     clearTimeout(this.timer);
     this.wake?.();
     await this.task;
-    await this.poll();
+    await this.poll(true);
   }
 }

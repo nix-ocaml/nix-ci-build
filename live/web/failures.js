@@ -58,6 +58,21 @@ function evidence(job, activities) {
   return [...byPath.values()];
 }
 
+// Only identical store paths establish a shared failing derivation. Keep
+// setup, evaluation and publishing failures with their original jobs.
+export function groupFailures(failures) {
+  const byPath = new Map();
+  for (const failure of failures) {
+    for (const entry of failure.packages) {
+      if (!entry.path) continue;
+      if (!byPath.has(entry.path))
+        byPath.set(entry.path, { ...entry, jobs: [] });
+      byPath.get(entry.path).jobs.push(failure);
+    }
+  }
+  return [...byPath.values()].filter((group) => group.jobs.length > 1);
+}
+
 // Keep workflow failures outside the wrapped command visible. A stale or
 // incomplete stream alone never establishes a failure or its cause.
 export function investigate(payload, jobs = latestJobs(payload.jobs)) {

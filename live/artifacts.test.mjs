@@ -5,6 +5,7 @@ import { ZipFile } from 'yazl';
 import { importReport, matchJob, maxArchiveBytes } from './artifacts.mjs';
 import { normalizeGithub, startGithubReconciler } from './github-reconcile.mjs';
 import { sharedPlanId } from './normalize.mjs';
+import { Packages } from './packages.mjs';
 import { projectRun } from './project.mjs';
 import { EventStore, runKey } from './store.mjs';
 
@@ -184,6 +185,45 @@ test('a fully cached plan survives with no workers, while retries exclude older 
   assert.equal(detail.jobs[0].metrics.cached, 1);
   assert.equal(detail.jobs.length, 1);
   assert.deepEqual(await importReport(await archive(), { ...gh.metadata, runAttempt: 2 }, gh.jobs), []);
+});
+
+test('refreshing an older plan recovers identities once and leaves the workflow evidence intact', async t => {
+  const now = () => gh.metadata.startedAtMs + 60000;
+  const db = new EventStore(':memory:', { now });
+  t.after(() => db.close());
+  db.updateGithub(key, { ...gh, metadata: { ...gh.metadata, workflow: 'CI' }, reportState: 'complete' });
+  const zip = await archive({}, { ...manifest, attributes: [{ set: 'test', attr: 'tool', drvPath: 'a.drv' }] });
+  const old = await importReport(zip, gh.metadata, gh.jobs);
+  for (const event of old[0].events) {
+    if (event.labels) delete event.labels.dictionaryVersion;
+    for (const node of event.derivations || []) delete node.identities;
+  }
+  db.saveArtifact(key, 65, old);
+  const packages = new Packages(db, { now, signal: new AbortController().signal });
+  const query = () => packages.query(db.run(key), new URLSearchParams({ package: 'a.drv' }));
+  assert.equal((await query()).package.identities, undefined);
+  const before = projectRun(db, key).jobs;
+  let downloads = 0;
+  const fetchImpl = async url => {
+    if (url.includes('/artifacts?')) return Response.json({ total_count: 1, artifacts: [
+      { id: 65, name: 'nix-ci-abb64fb0-4239-4230-bb9b-abb64fb0eeee-report-1', size_in_bytes: zip.length },
+    ] });
+    if (url.endsWith('/artifacts/65/zip')) return new Response(null, { status: 302, headers: { location: 'https://storage.example/zip' } });
+    if (url === 'https://storage.example/zip') { downloads++; return new Response(zip); }
+    if (url.includes('/jobs?')) return Response.json({ jobs });
+    return Response.json(run);
+  };
+  const start = () => startGithubReconciler({ store: db, now, fetchImpl, tokenProvider: async () => 'app-token' });
+  const stop = start();
+  try {
+    for (let i = 0; i < 100 && !db.hasArtifact(key, '65:dictionary-v2'); i++) await delay(20);
+    assert.equal((await query()).package.identities[0].set, 'test');
+    assert.deepEqual(projectRun(db, key).jobs, before);
+  } finally { await stop(); }
+  const again = start();
+  await delay(40);
+  await again();
+  assert.equal(downloads, 1);
 });
 
 test('reject unrelated or malformed evidence and ambiguous job names', async () => {

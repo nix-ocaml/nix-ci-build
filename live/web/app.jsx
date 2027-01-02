@@ -52,7 +52,9 @@ import ActivityTable from "./activity-table.jsx";
 import "@radix-ui/themes/styles.css";
 import "./style.css";
 import PipelineTime from "./pipeline-time.jsx";
+import { DerivationLog } from "./log.jsx";
 import Packages from "./packages.jsx";
+import Impact, { ImpactBrief } from "./impact.jsx";
 import Comparison, { ComparisonBrief } from "./comparison.jsx";
 import { selectBaseline } from "./comparison.js";
 import { FailureSummary, FailureDetails } from "./failures.jsx";
@@ -747,6 +749,7 @@ function RunView({ payload, runs, now, route, navigate, paused }) {
       label: "Pipeline",
       count: current.length,
     },
+    { value: "impact", label: "Impact" },
     { value: "compare", label: "Compare" },
     { value: "packages", label: "Packages", count: run.planSummary?.total },
     { value: "jobs", label: "Jobs", count: jobs.length },
@@ -1067,6 +1070,7 @@ function RunView({ payload, runs, now, route, navigate, paused }) {
           ))}
         </Tabs.List>
         <Tabs.Content value={validTab}>
+          {validTab === "impact" && <Impact key={run.id} {...explore} />}
           {validTab === "packages" && <Packages key={run.id} {...explore} />}
           {validTab === "compare" && <Comparison key={run.id} {...explore} />}
           {validTab === "pipeline" && (
@@ -1075,6 +1079,9 @@ function RunView({ payload, runs, now, route, navigate, paused }) {
                 failures={failures}
                 inspect={() => navigate({ tab: "diagnostics", jobKey: null })}
               />
+              {run.pullRequest && run.planSummary && baseline && (
+                <ImpactBrief {...explore} />
+              )}
               <ComparisonBrief {...explore} />
               <PipelineTime
                 onlyPath={route.critical === "critical"}
@@ -1191,6 +1198,8 @@ function RunView({ payload, runs, now, route, navigate, paused }) {
           {validTab === "diagnostics" && (
             <>
               <FailureDetails
+                run={run}
+                paused={paused}
                 failures={failures}
                 inspectPackage={inspectPackage}
                 inspectJob={(job) =>
@@ -1209,7 +1218,7 @@ function RunView({ payload, runs, now, route, navigate, paused }) {
               />
             </>
           )}
-          {!["compare", "packages"].includes(validTab) &&
+          {!["compare", "packages", "impact"].includes(validTab) &&
             (selected || validTab === "activity") &&
             activeJob && (
               <JobDetail
@@ -2071,6 +2080,8 @@ function ActivityExplorer({
       </div>
       {selected && (
         <ActivityDetail
+          run={run}
+          paused={paused}
           inspectPackage={inspectPackage}
           row={selected}
           job={job}
@@ -2086,7 +2097,15 @@ function ActivityExplorer({
   );
 }
 
-function ActivityDetail({ row, job, close, focus, inspectPackage }) {
+function ActivityDetail({
+  row,
+  job,
+  run,
+  paused,
+  close,
+  focus,
+  inspectPackage,
+}) {
   return (
     <section
       className="activity-inspector"
@@ -2174,10 +2193,17 @@ function ActivityDetail({ row, job, close, focus, inspectPackage }) {
           bounded by the last producer observation.
         </p>
       )}
-      <p className="inspector-note">
-        Raw build logs remain in the runner log. Only measured build metadata is
-        sent to this collector.
-      </p>
+      {row.drvPath && (
+        <DerivationLog
+          key={row.id}
+          collapsed
+          runId={run.id}
+          drvPath={row.drvPath}
+          jobId={job.key}
+          paused={paused}
+          live={statusOf(job) === "running"}
+        />
+      )}
     </section>
   );
 }

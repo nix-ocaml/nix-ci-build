@@ -326,16 +326,14 @@ function Report({ payload, baseline, paused, median }) {
   );
 }
 
-export default function Comparison({
-  payload,
-  runs,
+export function ComparisonHeader({
+  title,
+  run,
+  history,
   baseline,
   route,
   navigate,
-  paused,
 }) {
-  const { run } = payload;
-  const history = useMemo(() => priorRuns(run, runs), [run, runs]);
   const auto = useMemo(() => automaticBaseline(run, history), [run, history]);
   const branch = history.find(
     (item) => primaryBranch(run, item) && outcome(item) === "success",
@@ -355,29 +353,52 @@ export default function Comparison({
     [auto, history, baseline, requested],
   );
   return (
+    <header>
+      <h2>{title}</h2>
+      {!!history.length && (
+        <Choice
+          label="Baseline run"
+          options={options}
+          value={requested ? baseline?.id || "missing" : "auto"}
+          onChange={(id) => navigate({ baseline: id === "auto" ? "" : id })}
+        />
+      )}
+      {branch && branch.id !== baseline?.id && (
+        <ToolButton
+          label={"Use " + branch.branch}
+          onClick={() => navigate({ baseline: branch.id })}
+        />
+      )}
+      {baseline && (
+        <a href={runPath(baseline.id)}>
+          Open baseline <ArrowRight size={13} aria-hidden="true" />
+        </a>
+      )}
+    </header>
+  );
+}
+
+export default function Comparison({
+  payload,
+  runs,
+  baseline,
+  route,
+  navigate,
+  paused,
+}) {
+  const { run } = payload;
+  const history = useMemo(() => priorRuns(run, runs), [run, runs]);
+  const requested = route.baseline;
+  return (
     <section className="comparison" aria-label="Run comparison">
-      <header>
-        <h2>Compare runs</h2>
-        {!!history.length && (
-          <Choice
-            label="Baseline run"
-            options={options}
-            value={requested ? baseline?.id || "missing" : "auto"}
-            onChange={(id) => navigate({ baseline: id === "auto" ? "" : id })}
-          />
-        )}
-        {branch && branch.id !== baseline?.id && (
-          <ToolButton
-            label={"Use " + branch.branch}
-            onClick={() => navigate({ baseline: branch.id })}
-          />
-        )}
-        {baseline && (
-          <a href={runPath(baseline.id)}>
-            Open baseline <ArrowRight size={13} aria-hidden="true" />
-          </a>
-        )}
-      </header>
+      <ComparisonHeader
+        title="Compare runs"
+        run={run}
+        history={history}
+        baseline={baseline}
+        route={route}
+        navigate={navigate}
+      />
       {baseline ? (
         <Report
           key={JSON.stringify([run.id, baseline.id, baseline.updatedAt])}

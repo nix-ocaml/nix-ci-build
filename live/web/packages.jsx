@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Package, X } from "lucide-react";
 import { Choice, SearchField, ToolButton } from "./controls.jsx";
-import { json } from "./data.jsx";
+import { usePackages } from "./data.jsx";
 import { duration, number } from "./model.js";
 import PackageDetail, {
   PackageStatus,
@@ -11,66 +11,6 @@ import PackageDetail, {
 import "./packages.css";
 
 const PAGE_SIZE = 40;
-
-// The index is built lazily. Keep the latest page visible as blocks arrive,
-// and coalesce live invalidations behind any in-flight read. A new URL must
-// never briefly display a different package's results.
-function usePackages(url, revision, paused, delay = 0, withoutBaseline) {
-  const [result, setResult] = useState(null);
-  const [retry, setRetry] = useState(0);
-  const refresh = useRef(null);
-  const current = result?.url === url ? result : null;
-  const frozen = paused && !!current;
-  useEffect(() => {
-    if (!url || frozen) return;
-    const controller = new AbortController();
-    let busy = false;
-    let again = false;
-    let timer;
-    function schedule(ms) {
-      if (busy) again = true;
-      else if (!timer) timer = setTimeout(load, ms);
-    }
-    async function load() {
-      timer = null;
-      busy = true;
-      try {
-        const data = await json(url, controller.signal).catch(async (error) => {
-          // The candidate can become unavailable after the run list was read.
-          // Load the current package, keeping the suggested replacement hidden.
-          if (!withoutBaseline || error.status !== 404) throw error;
-          const current = await json(withoutBaseline, controller.signal);
-          return { ...current, baseline: null, invalidBaseline: true };
-        });
-        if (controller.signal.aborted) return;
-        setResult({ url, data });
-        busy = false;
-        if (data.pending || again) schedule(data.pending ? 1000 : 300);
-      } catch (error) {
-        if (!controller.signal.aborted) setResult({ url, error });
-        busy = false;
-      }
-      again = false;
-    }
-    refresh.current = schedule;
-    schedule(delay);
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-      refresh.current = null;
-    };
-  }, [url, delay, frozen, retry, withoutBaseline]);
-  useEffect(() => {
-    if (!paused) refresh.current?.(300);
-  }, [revision, paused]);
-  return {
-    ...current,
-    reload() {
-      setResult(null);
-      setRetry((value) => value + 1);
-    },
-  };
-}
 
 function RequestState({ request }) {
   const { data, error, reload } = request;
@@ -327,6 +267,8 @@ export default function Packages({
             {detail.data?.package ? (
               <PackageDetail
                 data={detail.data}
+                route={route}
+                paused={paused}
                 payload={payload}
                 runs={runs}
                 invalidBaseline={

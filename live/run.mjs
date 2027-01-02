@@ -4,6 +4,9 @@ import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { LogWatcher } from './log-watch.mjs';
+import { allowLogs } from './logs.mjs';
 import { githubIdentity, oidcTokenSource, parseMatrix, readGitHubEvent, tokenClaims } from './github.mjs';
 import { ReportWatcher, sharedPlanId } from './normalize.mjs';
 import { DurableSpool, GrpcTransport, ReliableUploader } from './uploader.mjs';
@@ -54,7 +57,7 @@ export async function makeRegistration({ env = process.env, event = {}, matrix =
       runId: runId || identity.workflowRunId || invocationId,
       runAttempt: identity.runAttempt,
       workflow: identity.workflow || 'Local build', branch: identity.headRef || identity.ref,
-      headSha: identity.headSha, sha: identity.checkoutSha, pullRequestNumber: identity.pullRequestNumber,
+      headSha: identity.headSha, baseSha: event.pull_request?.base?.sha, sha: identity.checkoutSha, pullRequestNumber: identity.pullRequestNumber,
       title: event.pull_request?.title || event.head_commit?.message?.split('\n')[0] || env.GITHUB_WORKFLOW || 'Package build',
       actor: env.GITHUB_ACTOR || '', runUrl: identity.runUrl,
       commitMessage: event.head_commit?.message?.split('\n')[0] || '',
@@ -123,7 +126,11 @@ export async function runWrapped({ command, args = [], cwd = process.cwd(), env 
   const emit = async event => {
     if (!spool) return;
     try { await spool.append(event); uploader?.notify(); }
-    catch { telemetryError = true; warn('Live reporting could not persist an event; inspect the retained local report.'); }
+    catch {
+      telemetryError = true;
+      warn('Live reporting could not persist an event; inspect the retained local report.');
+      return false;
+    }
   };
   if (endpoint) {
     try {
@@ -138,6 +145,7 @@ export async function runWrapped({ command, args = [], cwd = process.cwd(), env 
       }
       const getToken = token || (env.GITHUB_ACTIONS ? oidcTokenSource({ audience, env }) : undefined);
       const transport = transportFactory({ endpoint, token: getToken });
+      const registered = Promise.withResolvers();
       uploader = new ReliableUploader({
         spool, transport, onWarning: warn,
         prepareRegistration: async value => {
@@ -152,6 +160,7 @@ export async function runWrapped({ command, args = [], cwd = process.cwd(), env 
           } };
         },
         onRegistered: response => {
+          registered.resolve(response.acceptsLogChunks === true);
           if (!displayedUrl && response.reportUrl) {
             const url = new URL(response.reportUrl);
             if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
@@ -164,7 +173,16 @@ export async function runWrapped({ command, args = [], cwd = process.cwd(), env 
       // The planner sends the graph once. Individual workers only need the
       // plan identity and group dependencies from their registration.
       const extraDirectory = argumentValue(args, '--run-plan') || argumentValue(args, '--aggregate-plan');
-      watcher = new ReportWatcher({ directories: [directory, ...(extraDirectory ? [resolve(cwd, extraDirectory)] : [])], emit,
+      const logs = allowLogs(env, event) ? new LogWatcher({
+        directory, emit, onWarning: warn,
+        ready: async final => {
+          if (uploader.registered) return registered.promise;
+          if (!final) return false;
+          // A short build may finish before we learn the protocol version.
+          return Promise.race([registered.promise, delay(Math.min(1000, finalFlushMs), false, { ref: false })]);
+        },
+      }) : null;
+      watcher = new ReportWatcher({ logs, directories: [directory, ...(extraDirectory ? [resolve(cwd, extraDirectory)] : [])], emit,
         onWarning: message => { telemetryError = true; warn(message); } });
       await watcher.initialize();
       await emit({ kind: 'invocation_start', entityId: invocationId, occurredAtMs: startedAtMs, status: 'running', startedAtMs });

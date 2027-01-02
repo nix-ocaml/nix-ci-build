@@ -32,6 +32,22 @@ export function diffDerivations(before, after) {
   };
 }
 
+// History is newest first. Unknown and cached observations cannot prove
+// that a build succeeded, so mark gaps in the observed failure interval.
+export function failureRange(current, history = []) {
+  if (current.package?.status !== "failed") return null;
+  let first = current,
+    gap = false;
+  for (const entry of history) {
+    const state = entry.package?.status;
+    if (state === "built" || state === "success")
+      return { first, lastSuccess: entry, gap };
+    if (state === "failed") first = entry;
+    else gap = true;
+  }
+  return { first, gap };
+}
+
 export function packageEvidence(item, diff) {
   const plan = item.uncachedAtPlanning
     ? item.missingOutputs?.length
@@ -66,6 +82,14 @@ function outcomeEvidence(item, diff) {
     return build
       ? "A download completed. Build activity was also observed."
       : "A download completed for this derivation.";
+  if (item.status === "failed")
+    return (
+      "The worker reported a failure." +
+      (download || build
+        ? " Activity was observed, but cache reuse is unconfirmed."
+        : "") +
+      " Inspect the logs and compare the last successful revision."
+    );
   if (item.status !== "built") {
     if (build || download) {
       const kind =
@@ -98,7 +122,7 @@ function outcomeEvidence(item, diff) {
       );
     } else if (diff.inputs)
       reason.push(
-        "The derivation changed with the same reported direct inputs. Sources or other build parameters may have changed.",
+        "The derivation changed with the same reported direct input paths. Selected outputs, sources or other build parameters may have changed.",
       );
     else
       reason.push(

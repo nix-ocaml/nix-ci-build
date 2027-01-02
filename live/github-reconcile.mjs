@@ -17,6 +17,7 @@ export function githubRunMetadata(run, repository = run.repository) {
     runUrl: text(run.html_url), commitMessage: text(run.head_commit?.message),
     eventName: text(run.event), startedAtMs: timestamp(run.run_started_at),
     pullRequestNumber: run.pull_requests?.[0]?.number,
+    baseSha: run.pull_requests?.[0]?.base?.sha,
   });
 }
 
@@ -36,6 +37,7 @@ export function normalizeGithubJob(job) {
 }
 
 export function normalizeGithub(run, jobs, { now = Date.now(), truncated = false } = {}) {
+  const linked = run.pull_requests?.length === 1 ? run.pull_requests[0] : null;
   return {
     source: 'api',
     metadata: githubRunMetadata(run),
@@ -51,6 +53,10 @@ export function normalizeGithub(run, jobs, { now = Date.now(), truncated = false
       startedAt: timestamp(run.run_started_at),
       updatedAt: timestamp(run.updated_at),
       headSha: text(run.head_sha),
+      headRepositoryId: run.head_repository?.id ? String(run.head_repository.id) : undefined,
+      verifiedPullRequest: !!linked && linked.head?.sha === run.head_sha &&
+        linked.head?.repo?.id === run.head_repository?.id && linked.base?.repo?.id === run.repository?.id,
+      baseBranch: text(linked?.base?.ref),
       headBranch: text(run.head_branch),
       event: text(run.event),
     },
@@ -134,7 +140,7 @@ export function createGithubReader({ token, tokenProvider, isRepositoryConnected
     return snapshot;
   }
 
-  read.reports = async function reports(identity, snapshot, { signal, store, onChange }) {
+  read.reports = async function reports(identity, snapshot, { signal, store, onChange, dictionary }) {
     const { repository, repositoryId, runId, runAttempt } = identity;
     const bearer = await access(identity);
     if (!bearer) return false;
@@ -162,19 +168,28 @@ export function createGithubReader({ token, tokenProvider, isRepositoryConnected
     let budget = 8;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
     async function save(id, options) {
-      if (store.hasArtifact(identity.id, id)) return true;
+      const key = dictionary ? id + ':dictionary-v2' : id;
+      if (store.hasArtifact(identity.id, key)) return true;
       if (!budget || deadline.aborted || !await isRepositoryConnected(identity)) return false;
       budget--;
       const buffer = await downloadReport({ api: API, repository, id, bearer, fetchImpl,
         signal: deadline });
       const records = await prepareEvidence({ buffer, run: identity, jobs: snapshot.jobs, options }, signal);
       if (signal.aborted || !await isRepositoryConnected(identity)) return false;
-      const result = store.savePreparedArtifact(identity.id, id, records);
+      if (dictionary && JSON.parse(records.headers)[0]?.registration.job.planId !== dictionary) return false;
+      const result = store.savePreparedArtifact(identity.id, key, records);
       if (result.changed) onChange(result);
       return true;
     }
     let combined = 0;
     for (const set of sets.values()) {
+      if (dictionary) {
+        // Enrich an immutable report only if we already imported this exact
+        // archive. Keep all its original timings and worker streams.
+        if (set.report && store.hasArtifact(identity.id, set.report)
+            && await save(set.report, { kind: 'dictionary' })) return true;
+        continue;
+      }
       if (set.report && await save(set.report)) {
         combined++;
         continue;
@@ -209,9 +224,23 @@ export function createGithubReader({ token, tokenProvider, isRepositoryConnected
   return read;
 }
 
+// On upgrade, recover a recent comparison pair without downloading the
+// repository's entire history. Each candidate is tried at most once per
+// process, one per tick after live reconciliation.
+function legacyPlans(store, now) {
+  const latest = new Map();
+  for (const run of store.listRuns()) {
+    if (!run.repositoryId || !run.workflow || !(run.startedAtMs >= now - 14 * 86400000)) continue;
+    const key = JSON.stringify([run.repositoryId, run.workflow, !!run.pullRequestNumber]);
+    if (latest.get(key)?.startedAtMs >= run.startedAtMs) continue;
+    if (store.github(run.id)?.reportState === 'complete') latest.set(key, run);
+  }
+  return [...latest.values()];
+}
+
 export function startGithubReconciler({
   store, onChange = () => {}, token, tokenProvider, isRepositoryConnected = () => true, intervalMs = 30000,
-  listRepositories, sync, discoveryIntervalMs = 60000, now = () => Date.now(),
+  listRepositories, sync, checks, discoveryIntervalMs = 60000, now = () => Date.now(),
   onWarning = message => console.warn(message),
   fetchImpl = fetch,
 } = {}) {
@@ -223,6 +252,7 @@ export function startGithubReconciler({
   // Keep the order across scans. New runs join the tail, and each selected
   // run moves to the back even when other runs finish between polls.
   const rotation = new Set();
+  const upgrades = legacyPlans(store, now());
   let stopped = false;
   let timer;
   let repositoryCursor = 0;
@@ -342,6 +372,7 @@ export function startGithubReconciler({
             if (stopped) break;
           }
           if (stopped) break;
+          if (usesAction) checks?.schedule(store.run(run.id), snapshot);
           if (!completed) continue;
           const state = imported ? 'complete' : attempts >= 3 ? 'unavailable' : 'pending';
           const update = store.updateGithub(run.id, { ...snapshot, reportState: state, reportAttempts: attempts });
@@ -361,6 +392,18 @@ export function startGithubReconciler({
         if (count === 1) onWarning(`GitHub status refresh unavailable for ${run.repository} run ${run.runId}; retrying.`);
         if (globallyPausedUntil > now()) break;
       }
+    }
+    if (stopped || globallyPausedUntil > now()) return;
+    checks?.retry();
+    if (!upgrades.length) return;
+    const run = upgrades.shift();
+    const planners = store.artifactHeaders(run.id).filter(r => r.registration.job.kind === 'planner');
+    const dictionary = planners[0]?.registration.job.planId;
+    if (!dictionary || planners.some(r => store.artifactEvents(r).some(e => e.labels?.dictionaryVersion === '2'))) return;
+    try {
+      await read.reports(run, store.github(run.id), { signal: controller.signal, store, onChange, dictionary });
+    } catch {
+      if (!stopped) onWarning(`Existing plan metadata unavailable for ${run.repository} run ${run.runId}.`);
     }
   }
 

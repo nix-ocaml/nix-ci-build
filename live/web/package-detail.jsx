@@ -2,9 +2,15 @@ import { useMemo, useState } from "react";
 import { Badge, Tabs } from "@radix-ui/themes";
 import { ArrowUpRight, ChevronRight, GitCompare, Package } from "lucide-react";
 import { SearchField, STATUS_LABEL, Status, ToolButton } from "./controls.jsx";
+import DependencyGraph from "./dependency-graph.jsx";
+import { DerivationLog } from "./log.jsx";
 import { priorRuns } from "./comparison.js";
 import { duration, number, shortName } from "./model.js";
-import { diffDerivations, packageEvidence } from "./package-model.js";
+import {
+  diffDerivations,
+  packageEvidence,
+  failureRange,
+} from "./package-model.js";
 
 const packageStates = {
   built: ["Built", "green"],
@@ -47,6 +53,7 @@ function matchLabel(entry) {
   }
   return {
     path: "Same derivation",
+    identity: "Matched by package set and attribute",
     name: "Matched by name",
     attribute: "Matched by attribute",
   }[entry.match];
@@ -362,20 +369,34 @@ function PackageHistory({ data, run, runs, baseline, compare, open }) {
 
 export default function PackageDetail({
   data,
+  route,
   payload,
+  paused,
   runs,
   invalidBaseline,
   explicit,
   navigate,
   select,
 }) {
-  const [tab, setTab] = useState("diff");
+  const [localTab, setLocalTab] = useState("diff");
+  const tab = route.graph ? "graph" : localTab;
+  function setTab(next, change) {
+    if (next !== "graph") setLocalTab(next);
+    if (route.graph || next === "graph" || change)
+      navigate({ graph: next === "graph" ? "inputs" : null, ...change });
+  }
   const item = data.package;
   const entry = invalidBaseline ? null : data.baseline;
   const diff = useMemo(
     () => diffDerivations(entry?.package, item),
     [entry, item],
   );
+  const range = failureRange({ run: payload.run, package: item }, data.history);
+  const comparable =
+    range?.lastSuccess &&
+    priorRuns(payload.run, runs).some(
+      (other) => other.id === range.lastSuccess.run.id,
+    );
   const job = payload.jobs.find((job) => job.key === item.jobKey);
   const open = (run, path) =>
     navigate({
@@ -428,13 +449,20 @@ export default function PackageDetail({
         {item.attributes?.length > 0 && (
           <details>
             <summary>Attributes · {number(item.attributes.length)}</summary>
-            {item.attributes.map((attribute) => (
+            {(item.identities?.length
+              ? item.identities
+              : item.attributes.map((attr) => ({ attr }))
+            ).map(({ set, attr: attribute, outputs }, i) => (
               <button
                 className="pkg-path"
-                key={attribute}
-                onClick={() => byName(attribute)}
+                key={i}
+                onClick={() => byName(attribute || set)}
               >
-                <code>{attribute}</code>
+                <code>
+                  {set && (attribute ? set + "." : set)}
+                  {attribute}
+                  {outputs?.length ? "^" + outputs.join(",") : ""}
+                </code>
                 <ChevronRight size={12} />
               </button>
             ))}
@@ -448,6 +476,54 @@ export default function PackageDetail({
             : "Build and cache evidence"}
         </h3>
         <p>{packageEvidence(item, diff)}</p>
+        {range && (
+          <>
+            <div className="pkg-line">
+              {[
+                ["First observed failure", range.first],
+                ["Last observed success", range.lastSuccess],
+              ].map(
+                ([label, observation]) =>
+                  observation && (
+                    <ToolButton
+                      key={label}
+                      label={
+                        label +
+                        " · " +
+                        (observation.run.commitSha?.slice(0, 8) ||
+                          runLabel(observation.run))
+                      }
+                      onClick={() =>
+                        observation.run.id === payload.run.id
+                          ? setTab("logs")
+                          : open(observation.run, observation.package.drvPath)
+                      }
+                    />
+                  ),
+              )}
+              {range.lastSuccess && (
+                <ToolButton
+                  label="Compare with success"
+                  disabled={!comparable}
+                  title={
+                    comparable
+                      ? undefined
+                      : "Only completed runs with timing data can be selected."
+                  }
+                  onClick={() => {
+                    setTab("diff", { baseline: range.lastSuccess.run.id });
+                  }}
+                />
+              )}
+            </div>
+            <p>
+              Based on {data.history.length} earlier workflow runs.
+              {range.gap && " Some runs lack a confirmed outcome."}
+              {!range.lastSuccess &&
+                " No earlier success was observed in this window."}
+            </p>
+          </>
+        )}
         {item.missingOutputs?.length > 0 && (
           <details>
             <summary>
@@ -460,8 +536,10 @@ export default function PackageDetail({
       <Tabs.Root value={tab} onValueChange={setTab}>
         <Tabs.List size="1" aria-label="Package views">
           <Tabs.Trigger value="diff">Derivation diff</Tabs.Trigger>
+          <Tabs.Trigger value="graph">Graph</Tabs.Trigger>
           <Tabs.Trigger value="dependencies">Dependencies</Tabs.Trigger>
           <Tabs.Trigger value="history">Package history</Tabs.Trigger>
+          <Tabs.Trigger value="logs">Logs</Tabs.Trigger>
         </Tabs.List>
         <Tabs.Content value={tab} className="pkg-content">
           {tab === "diff" && (
@@ -476,6 +554,29 @@ export default function PackageDetail({
               open={open}
             />
           )}
+          {tab === "graph" && (
+            <DependencyGraph
+              route={route}
+              navigate={navigate}
+              revision={[data.graphRevision, entry?.graphRevision].join(":")}
+              payload={payload}
+              item={item}
+              baseline={entry}
+              select={select}
+              open={open}
+              paused={paused}
+            />
+          )}
+          {tab === "logs" && (
+            <DerivationLog
+              runId={payload.run.id}
+              drvPath={item.drvPath}
+              baselineId={entry?.run.id}
+              baselinePath={entry?.package?.drvPath}
+              paused={paused}
+              live={payload.run.telemetryStatus === "receiving"}
+            />
+          )}
           {tab === "dependencies" && (
             <Dependencies item={item} select={select} />
           )}
@@ -486,8 +587,7 @@ export default function PackageDetail({
               runs={runs}
               baseline={entry}
               compare={(id) => {
-                setTab("diff");
-                navigate({ baseline: id });
+                setTab("diff", { baseline: id });
               }}
               open={open}
             />

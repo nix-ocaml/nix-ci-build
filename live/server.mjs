@@ -9,6 +9,9 @@ import { projectRun, projectRuns } from './project.mjs';
 import { compactLegacy } from './evidence.mjs';
 import { graphStorageFromEnv, readBlock, startOffload } from './graph-storage.mjs';
 import { Packages } from './packages.mjs';
+import { ImpactChecks } from './github-checks.mjs';
+import { offloadLogBlock } from './log-store.mjs';
+import { serveLog } from './log-api.mjs';
 import { runKeyFromPath, runPath } from './run-links.mjs';
 import { startGithubReconciler } from './github-reconcile.mjs';
 import { GithubSync, startGithubMaintenance } from './github-sync.mjs';
@@ -77,10 +80,13 @@ export async function startCollector(config = collectorConfigFromEnv()) {
   const staleAfterMs = config.staleAfterMs ?? 90_000;
   const background = new AbortController();
   const packages = new Packages(store, { remote: config.graphStorage, signal: background.signal, now, staleAfterMs });
+  const checks = app ? new ImpactChecks({ app, store, packages,
+    signal: background.signal, now, onWarning: config.onWarning }) : null;
   const compacting = compactLegacy(store, databasePath, background.signal).catch(() => {
     if (!background.signal.aborted) (config.onWarning || console.warn)('Graph compaction interrupted. Retrying on next startup.');
   });
   const stopOffload = startOffload(store.db, config.graphStorage, config.onWarning);
+  const stopLogOffload = startOffload(store.db, config.graphStorage?.logs, config.onWarning, offloadLogBlock);
   const clients = new Set();
   const pendingHttp = new Set();
   const pendingRpc = new Set();
@@ -220,7 +226,17 @@ export async function startCollector(config = collectorConfigFromEnv()) {
         catch { json(response, 400, { error: 'Invalid run ID' }); return; }
         const viewer = await service.viewer(request);
         const run = store.run(runId);
-        if (url.searchParams.has('packages') || url.searchParams.has('package')) {
+        if (url.searchParams.has('log')) {
+          if (!run || (viewer.repositoryIds && !viewer.repositoryIds.has(String(run.repositoryId)))) {
+            json(response, 404, { error: 'Run not found' }); return;
+          }
+          await serveLog(store.db, config.graphStorage?.logs, background.signal, run, url.searchParams, response, async () => {
+            if (app && !(await service.viewer(request)).repositoryIds.has(String(run.repositoryId)))
+              throw new HttpError(404, 'Run not found');
+          });
+          return;
+        }
+        if (['packages', 'package', 'impact', 'graph'].some(key => url.searchParams.has(key))) {
           const result = await packages.query(run, url.searchParams, viewer.repositoryIds);
           // A private block request can race a session or installation change.
           if (app && !(await service.viewer(request)).repositoryIds.has(String(run.repositoryId))) {
@@ -288,7 +304,7 @@ export async function startCollector(config = collectorConfigFromEnv()) {
         authenticate.authorizeInvocation(identity, registration);
         const result = store.register(registration);
         onChange(result);
-        callback(null, { invocationId: result.invocationId, runKey: result.runKey, reportUrl: (app ? config.githubApp.publicUrl : httpAddress) + runPath(result.runKey) });
+        callback(null, { invocationId: result.invocationId, runKey: result.runKey, acceptsLogChunks: true, reportUrl: (app ? config.githubApp.publicUrl : httpAddress) + runPath(result.runKey) });
       })().catch(error => callback(rpcError(error)));
       pendingRpc.add(task);
       void task.finally(() => pendingRpc.delete(task));
@@ -318,7 +334,7 @@ export async function startCollector(config = collectorConfigFromEnv()) {
       for (const client of clients) client.response.end();
       clients.clear();
       await Promise.all([
-        stopReading, stopMaintenance(), stopOffload(), compacting, packages.index.queue,
+        stopReading, checks?.idle(), stopMaintenance(), stopOffload(), stopLogOffload(), compacting, packages.index.queue,
         new Promise(resolveClose => { http.close(resolveClose); http.closeAllConnections(); }),
         new Promise(resolveClose => {
           const timeout = setTimeout(() => { rpc.forceShutdown(); resolveClose(); }, 5000);
@@ -353,6 +369,7 @@ export async function startCollector(config = collectorConfigFromEnv()) {
       if (closing) return;
       stopReconciler = startGithubReconciler({ store, sync, now, onChange, token: app ? undefined : config.githubToken,
         ...(app ? { tokenProvider: identity => app.installationToken(identity), isRepositoryConnected: identity => app.isRepositoryConnected(identity), listRepositories: () => app.connectedRepositories() } : {}),
+        checks,
         intervalMs: config.githubIntervalMs, onWarning: config.onWarning, fetchImpl: config.githubFetch,
       });
     });
