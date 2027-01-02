@@ -671,6 +671,42 @@ let test_shared_eval () =
   | exception Failure _ -> ()
   | _ -> failwith "unmapped set silently accepted"
 
+let test_evaluation_schedule () =
+  let open Nix_ci_build.Shared_eval in
+  let sets =
+    List.init 31 (fun i ->
+      selection (string_of_int i) (".#pkgs.set" ^ string_of_int i))
+  in
+  List.iter
+    (fun jobs ->
+       let parallel, workers, batches =
+         schedule ~jobs ~supports:(fun _ -> true) sets
+       in
+       check
+         (parallel * workers <= jobs && workers >= 1 && parallel >= 1)
+         "worker budget";
+       check (List.length batches = 8) "full matrix batch count";
+       check
+         (List.for_all (fun (group, _) -> List.length group <= 4) batches)
+         "unbounded batch";
+       check
+         (List.sort compare (List.concat_map fst batches)
+         = List.sort compare sets)
+         "lost or duplicated requests";
+       List.iter
+         (fun (group, _) ->
+            check
+              (fst (resolver group "set0.example") = List.hd group)
+              "wrong batch")
+         batches)
+    [ 1; 2; 4; 12 ];
+  let parallel, workers, batches =
+    schedule ~jobs:4 ~supports:(fun _ -> false) sets
+  in
+  check
+    (parallel = 1 && workers = 4 && List.length batches = 31)
+    "older evaluator fallback"
+
 let test_portable_hits () =
   let open Nix_ci_build.Shared_eval in
   let official = "https://cache.nixos.org"
@@ -709,6 +745,7 @@ let () =
        test ();
        Printf.printf "shared_plan: %s passed\n%!" name)
     [ "batched evaluation", test_shared_eval
+    ; "bounded evaluator batches", test_evaluation_schedule
     ; "portable cache hits", test_portable_hits
     ; "hidden diamond", test_hidden_diamond
     ; "compiler identity", test_compiler_identity_not_names

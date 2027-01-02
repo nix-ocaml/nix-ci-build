@@ -61,8 +61,10 @@ read caches for planning and execution. With no explicit list, the configured
 Nix substituters are used. The planner counts remote availability; an output
 present only on the planning machine still needs an owner or a shared cache.
 
-For simple attribute paths from one flake, the planner uses a single
-`nix-eval-jobs --select` invocation when supported. Different flakes and
+For simple attribute paths from one flake, the planner uses
+`nix-eval-jobs --select` to evaluate up to four sets together when supported.
+Batches share the `--jobs` worker budget, with 1,536 MiB per evaluation
+worker on supported versions. Different flakes and
 complex selectors keep their individual evaluations. When the configured
 substituters match the read caches, a shallow cache check can confirm
 remote outputs during evaluation. The planner checks any remaining outputs

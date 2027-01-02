@@ -220,12 +220,13 @@ let plan ~sets_file ~directory ~jobs ~copy_from ~github_output env =
     in
     let help = (Backend.run process_mgr [ "nix-eval-jobs"; "--help" ]).stdout in
     let supports sub = Json.contains ~sub help in
-    let batches =
-      match Shared_eval.batch selections with
-      | Some args when supports "--select" -> [ selections, args ]
-      | _ ->
-        List.map selections ~f:(fun (s : Shared_eval.selection) ->
-          [ s ], [ "--flake"; s.flake ])
+    let parallel, workers, batches =
+      Shared_eval.schedule ~supports ~jobs selections
+    in
+    let memory_args =
+      if List.length selections > 1 && supports "--max-memory-size"
+      then [ "--max-memory-size"; "1536" ]
+      else []
     in
     let hints = Hashtbl.create 1024 in
     let cache_args =
@@ -246,10 +247,15 @@ let plan ~sets_file ~directory ~jobs ~copy_from ~github_output env =
       else []
     in
     Printf.printf
-      "Planning with %d evaluator invocation(s) and %s cache checks\n%!"
+      "Planning package sets · batches %d · concurrency %d · workers per batch \
+       %d · %s cache checks\n\
+       %!"
       (List.length batches)
+      parallel
+      workers
       (if cache_args = [] then "direct" else "batched");
-    List.iteri batches ~f:(fun index (batch, args) ->
+    List.mapi batches ~f:(fun i x -> i, x)
+    |> Eio.Fiber.List.iter ~max_fibers:parallel (fun (index, (batch, args)) ->
       let resolve = Shared_eval.resolver batch in
       let label =
         String.concat
@@ -326,12 +332,21 @@ let plan ~sets_file ~directory ~jobs ~copy_from ~github_output env =
            ; gc_set
            ; "--force-recurse"
            ; "--workers"
-           ; string_of_int jobs
+           ; string_of_int workers
            ]
+          @ memory_args
           @ cache_args
           @ args)
       in
-      if not (Backend.successful result) then on_error (Backend.error result));
+      if not (Backend.successful result)
+      then on_error (Backend.error result)
+      else
+        Printf.printf
+          "Evaluated batch %d (%d roots) · %s\n%!"
+          (index + 1)
+          (List.fold_left batch ~init:0 ~f:(fun n (s : Shared_eval.selection) ->
+             n + List.length s.roots))
+          label);
     let requests =
       List.map selections ~f:(fun (set : Shared_eval.selection) ->
         { Shared_plan.id = set.id

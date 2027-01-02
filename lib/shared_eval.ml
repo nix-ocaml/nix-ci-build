@@ -44,6 +44,31 @@ let batch selections =
     else Some [ "--select"; select; "--flake"; source ]
   | _ -> None
 
+(* One large request can retain every package scope and cache response until the
+   slowest lookup returns. Interleave the input so related sets listed together
+   do not all land on the same evaluator. *)
+let schedule ~supports ~jobs selections =
+  let single s = [ s ], [ "--flake"; s.flake ] in
+  let n = List.length selections in
+  let jobs = max 1 jobs in
+  if n < 2 || (not (supports "--select")) || Option.is_none (batch selections)
+  then 1, jobs, List.map selections ~f:single
+  else
+    let count = (n + 3) / 4 in
+    let shards = Array.make count [] in
+    List.iteri selections ~f:(fun i s ->
+      let j = i mod count in
+      shards.(j) <- s :: shards.(j));
+    let batches =
+      Array.to_list shards
+      |> List.map ~f:(fun group ->
+        match List.rev group with
+        | [ s ] -> single s
+        | sets -> sets, Option.get (batch sets))
+    in
+    let parallel = min jobs count in
+    parallel, jobs / parallel, batches
+
 let resolver selections =
   match selections with
   | [ selection ] -> fun attr -> selection, attr
