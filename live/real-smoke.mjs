@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { startCollector } from './server.mjs';
+import { startCollector } from './ci/collector.mjs';
 import { runPath } from './run-links.mjs';
 
 // Opt-in proof with actual Nix derivations and a shared binary cache. This

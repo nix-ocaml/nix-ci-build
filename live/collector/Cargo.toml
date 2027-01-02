@@ -1,0 +1,51 @@
+[package]
+name = "nix-ci-live"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "BSD-3-Clause"
+
+[dependencies]
+nix-ci-plan-import = { path = "../plan-import" }
+aes-gcm = "0.10"
+anyhow = "1"
+aws-credential-types = "1"
+aws-sigv4 = { version = "1", default-features = false, features = ["sign-http", "http1"] }
+percent-encoding = "2"
+async-stream = "0.3"
+axum = { version = "0.8", features = ["macros"] }
+base64 = "0.22"
+bytes = "1"
+chrono = "0.4"
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+icu_collator = "2"
+indexmap = "2"
+jsonwebtoken = "9"
+prost = "0.14"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+rusqlite = { version = "0.38", features = ["bundled"] }
+ryu-js = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+sha2 = "0.10"
+subtle = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tokio-util = "0.7"
+tonic = { version = "0.14", features = ["gzip"] }
+tonic-prost = "0.14"
+tower = { version = "0.5", features = ["limit"] }
+tower-http = { version = "0.6", features = ["fs"] }
+url = "2"
+zip = { version = "6", default-features = false, features = ["deflate"] }
+zstd = { version = "0.13", default-features = false }
+
+[build-dependencies]
+prost-build = "0.14"
+protoc-bin-vendored = "3"
+tonic-prost-build = "0.14"

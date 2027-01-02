@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
-import { startCollector } from "../server.mjs";
+import { browserFixture } from "../ci/collector.mjs";
 
 const repository = "example/packages";
 const path = (id) => "/nix/store/" + id + "-libpq.drv";
 const url = (id) => "/" + repository + "/runs/" + id + "/attempts/1";
 
-function seed(store, id, failed) {
+async function seed(client, id, failed) {
   const run = {
     repository,
     repositoryId: "44",
@@ -18,10 +18,10 @@ function seed(store, id, failed) {
     startedAtMs: id * 10000,
   };
   const start = run.startedAtMs;
-  function publish(name, job, events) {
+  async function publish(name, job, events) {
     const invocationId = id + "-" + name;
-    store.register({ invocationId, run, job: { jobId: name, name, ...job } });
-    store.append({
+    await client.register({ invocationId, run, job: { jobId: name, name, ...job } });
+    await client.publish({
       invocationId,
       streamId: "events",
       events: events.map(([offset, event], i) => ({
@@ -38,7 +38,7 @@ function seed(store, id, failed) {
   });
   const begin = { kind: "invocation_start" };
   const drvPath = path(id);
-  publish("Planner", { kind: "planner" }, [
+  await publish("Planner", { kind: "planner" }, [
     [0, begin],
     [
       150,
@@ -58,7 +58,7 @@ function seed(store, id, failed) {
     ],
     [200, finish("success")],
   ]);
-  publish("Postgres inputs", { kind: "shared", dependencies: ["Planner"] }, [
+  await publish("Postgres inputs", { kind: "shared", dependencies: ["Planner"] }, [
     [300, begin],
     [
       400,
@@ -75,10 +75,10 @@ function seed(store, id, failed) {
     [500, finish(failed ? "failed" : "success")],
   ]);
   if (failed)
-    publish("Caqti", { kind: "package", dependencies: ["Postgres inputs"] }, [
+    await publish("Caqti", { kind: "package", dependencies: ["Postgres inputs"] }, [
       [600, finish("blocked")],
     ]);
-  publish("Independent", { kind: "package", dependencies: ["Planner"] }, [
+  await publish("Independent", { kind: "package", dependencies: ["Planner"] }, [
     [300, begin],
     [450, finish("success")],
   ]);
@@ -96,15 +96,9 @@ test(
         ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href
         : "playwright"
     );
-    const server = await startCollector({
-      databasePath: ":memory:",
-      httpPort: 0,
-      grpcPort: 0,
-      auth: { mode: "oidc", audience: "test", repositories: [repository] },
-    });
-    t.after(() => server.close());
-    seed(server.store, 100, false);
-    seed(server.store, 101, true);
+    const server = await browserFixture(t, repository);
+    await seed(server.client, 100, false);
+    await seed(server.client, 101, true);
     const browser = await chromium.launch({
       headless: true,
       ...(process.env.CHROME_BINARY
