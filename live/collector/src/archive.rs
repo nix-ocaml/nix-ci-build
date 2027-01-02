@@ -2,8 +2,9 @@
 //! artifact (including every referenced block) commits in one transaction.
 mod import;
 mod normalize;
+mod zip_count;
 use crate::{Db, canonical, digest, now_ms, store, validate};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -15,6 +16,7 @@ pub struct Prepared {
     blocks: Blocks,
     timelines: Blocks,
     count: usize,
+    retained: usize,
 }
 impl Default for Prepared {
     fn default() -> Self {
@@ -23,6 +25,7 @@ impl Default for Prepared {
             blocks: Blocks::new(),
             timelines: Blocks::new(),
             count: 0,
+            retained: 0,
         }
     }
 }
@@ -66,6 +69,24 @@ pub fn save_blocks(c: &Connection, blocks: &Blocks) -> Result<()> {
     Ok(())
 }
 impl Prepared {
+    // Bound retained summaries as well as the input and event counts. A
+    // small lifecycle event has considerably more heap overhead than JSON.
+    fn charge(&mut self, value: &Value) -> Result<()> {
+        fn cost(v: &Value) -> usize {
+            128 + match v {
+                Value::String(s) => s.len(),
+                Value::Array(a) => a.iter().map(cost).sum(),
+                Value::Object(m) => m.iter().map(|(k, v)| 32 + k.len() + cost(v)).sum(),
+                _ => 0,
+            }
+        }
+        self.retained += cost(value);
+        ensure!(
+            self.retained <= 96 << 20,
+            "Report summaries exceed memory limit"
+        );
+        Ok(())
+    }
     fn persist(&self, c: &Connection) -> Result<()> {
         save_blocks(c, &self.blocks)?;
         let mut stmt =
@@ -146,6 +167,7 @@ impl<'a> Timeline<'a> {
             )
         ) || v["matrixJobs"].as_array().is_some_and(|a| !a.is_empty())
         {
+            self.prepared.charge(&v)?;
             self.summary.push(v)
         } else {
             self.tail = Some(v)
@@ -154,8 +176,10 @@ impl<'a> Timeline<'a> {
     }
     fn finish(mut self, registration: Value, plan_digest: Option<String>) -> Result<()> {
         if let Some(tail) = self.tail.take() {
+            self.prepared.charge(&tail)?;
             self.summary.push(tail)
         }
+        self.prepared.charge(&registration)?;
         let mut header = json!({});
         header["registration"] = registration;
         if self.summary.len() != self.cursor {
@@ -173,6 +197,18 @@ impl<'a> Timeline<'a> {
         self.prepared.headers.as_array_mut().unwrap().push(header);
         Ok(())
     }
+}
+
+// Prior to graph compaction, one SQLite row could hold an entire pipeline.
+// Borrow individual event slices so only one event is decoded at a time.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyReport<'a> {
+    registration: Value,
+    plan_digest: Option<String>,
+    timeline: Option<&'a str>,
+    #[serde(borrow)]
+    events: Vec<&'a serde_json::value::RawValue>,
 }
 
 pub fn compact(db: &Db) -> Result<()> {
@@ -206,35 +242,27 @@ pub fn compact(db: &Db) -> Result<()> {
             };
             cursor = id;
             let mut p = Prepared::default();
-            let mut v: Value = serde_json::from_str(&data)?;
-            if archive {
-                let reports = v.as_array_mut().context("invalid reports")?;
-                if reports.iter().any(|r| r["timeline"].is_string()) {
+            let (stmt, encoded) = if archive {
+                let reports: Vec<LegacyReport<'_>> = serde_json::from_str(&data)?;
+                if reports.iter().any(|r| r.timeline.is_some()) {
                     continue;
                 }
                 for report in reports {
                     let mut timeline = Timeline::new(&mut p)?;
-                    for e in report["events"]
-                        .as_array_mut()
-                        .context("invalid events")?
-                        .drain(..)
-                    {
-                        timeline.pack(e)?
+                    for event in report.events {
+                        timeline.pack(serde_json::from_str(event.get())?)?
                     }
-                    timeline.finish(
-                        report["registration"].take(),
-                        report["planDigest"].as_str().map(String::from),
-                    )?;
+                    timeline.finish(report.registration, report.plan_digest)?;
                 }
-            } else if !pack_event(&mut v, &mut p.blocks)? {
-                continue;
-            }
-            let (stmt, encoded) = if archive {
                 (
                     "UPDATE artifact_reports SET reports=? WHERE rowid=?",
                     p.headers.to_string(),
                 )
             } else {
+                let mut v: Value = serde_json::from_str(&data)?;
+                if !pack_event(&mut v, &mut p.blocks)? {
+                    continue;
+                }
                 ("UPDATE events SET event=? WHERE id=?", canonical(&v))
             };
             db.write(|tx| {

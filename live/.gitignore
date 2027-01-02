@@ -1,6 +1,5 @@
 node_modules/
-plan-import/target/
+target/
 dist/
 data/
 .spool/
-collector/target/

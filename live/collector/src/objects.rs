@@ -161,12 +161,39 @@ impl Bucket {
         block.decode(&data)
     }
     async fn upload(&self, app: &App, logs: bool) -> Result<bool> {
-        let next=app.db.with(|c|Ok(if logs{
-            c.query_row("SELECT digest,data,file,start,size FROM log_blocks WHERE data IS NOT NULL AND (modified<=? OR size=?) ORDER BY modified LIMIT 1",
-                params![now_ms()-30000,BLOCK_SIZE as i64],|r|Ok(Block{id:r.get(0)?,data:r.get(1)?,log:Some((r.get(2)?,r.get(3)?,r.get(4)?)),namespace:None})).optional()?
-        }else{
-            c.query_row("SELECT id,data FROM graph_blocks WHERE data IS NOT NULL LIMIT 1",[],|r|Ok(Block{id:r.get(0)?,data:r.get(1)?,log:None,namespace:None})).optional()?
-        }))?;
+        let next = app.db.with(|c| {
+            if logs {
+                Ok(c.query_row(
+                    "SELECT digest,data,file,start,size FROM log_blocks
+                     WHERE data IS NOT NULL AND (modified<=? OR size=?)
+                     ORDER BY modified LIMIT 1",
+                    params![now_ms() - 30000, BLOCK_SIZE as i64],
+                    |r| {
+                        Ok(Block {
+                            id: r.get(0)?,
+                            data: r.get(1)?,
+                            log: Some((r.get(2)?, r.get(3)?, r.get(4)?)),
+                            namespace: None,
+                        })
+                    },
+                )
+                .optional()?)
+            } else {
+                Ok(c.query_row(
+                    "SELECT id,data FROM graph_blocks WHERE data IS NOT NULL LIMIT 1",
+                    [],
+                    |r| {
+                        Ok(Block {
+                            id: r.get(0)?,
+                            data: r.get(1)?,
+                            log: None,
+                            namespace: None,
+                        })
+                    },
+                )
+                .optional()?)
+            }
+        })?;
         let Some(block) = next else { return Ok(false) };
         let res = app
             .client
@@ -178,11 +205,19 @@ impl Bucket {
         );
         self.get(app, &block).await?;
         let ns = self.namespace(&block);
-        app.db.with(|c|{
-            if let Some((file,start,_))=block.log{
-                c.execute("UPDATE log_blocks SET data=NULL,remote=? WHERE file=? AND start=? AND digest=? AND data IS NOT NULL",params![ns,file,start,block.id])?;
-            }else{
-                c.execute("UPDATE graph_blocks SET data=NULL,remote=? WHERE id=?",params![ns,block.id])?;
+        app.db.with(|c| {
+            // A local log tail may have grown while the upload was in flight.
+            if let Some((file, start, _)) = block.log {
+                c.execute(
+                    "UPDATE log_blocks SET data=NULL,remote=?
+                           WHERE file=? AND start=? AND digest=? AND data IS NOT NULL",
+                    params![ns, file, start, block.id],
+                )?;
+            } else {
+                c.execute(
+                    "UPDATE graph_blocks SET data=NULL,remote=? WHERE id=?",
+                    params![ns, block.id],
+                )?;
             }
             Ok(true)
         })

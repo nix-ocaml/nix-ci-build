@@ -113,7 +113,7 @@ async fn explore(app: &App, view: &View, filter: Explore<'_>) -> Value {
         {
             return;
         }
-        candidates.push((distance, name.to_lowercase(), path.to_owned()));
+        candidates.push((distance, name.to_owned(), path.to_owned()));
     };
     for &i in if query.is_empty() { edges(end) } else { &queue } {
         if i != start || query.is_empty() {
@@ -133,7 +133,15 @@ async fn explore(app: &App, view: &View, filter: Explore<'_>) -> Value {
             _ => unavailable = true,
         }
     }
-    candidates.sort_unstable();
+    // The dashboard paginates in localeCompare order. Use Unicode collation
+    // for punctuation, accents and case, with the path as the stable tie-breaker.
+    let collator = icu_collator::Collator::try_new(Default::default(), Default::default())
+        .expect("built-in root collation");
+    candidates.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| collator.compare(&a.1, &b.1))
+            .then_with(|| collator.compare(&a.2, &b.2))
+    });
     let matched = candidates.len();
     let items: Vec<_> = candidates
         .into_iter()

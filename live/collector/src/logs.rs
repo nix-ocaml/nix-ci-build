@@ -42,10 +42,20 @@ pub fn save(
         if data.is_empty() {
             return Ok(true);
         }
-        c.execute("INSERT INTO derivation_logs(run_key,invocation_id,drv_path,total,updated_at) VALUES (?,?,?,0,?)",params![run,inv,drv,now])?;
+        c.execute(
+            "INSERT INTO derivation_logs(run_key,invocation_id,drv_path,total,updated_at)
+                   VALUES (?,?,?,0,?)",
+            params![run, inv, drv, now],
+        )?;
     }
-    let file=c.query_row("UPDATE derivation_logs SET total=total+?,updated_at=? WHERE invocation_id=? AND drv_path=? AND total=? RETURNING id",
-        params![data.len() as i64,now,inv,drv,start],|r|r.get::<_,i64>(0)).optional()?;
+    let file = c
+        .query_row(
+            "UPDATE derivation_logs SET total=total+?,updated_at=?
+         WHERE invocation_id=? AND drv_path=? AND total=? RETURNING id",
+            params![data.len() as i64, now, inv, drv, start],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?;
     let Some(file) = file else { return Ok(false) };
     let mut bytes = Vec::new();
     if start != 0
@@ -121,11 +131,25 @@ struct File {
 }
 impl File {
     fn lookup(c: &Connection, key: &str, drv: &str, job: Option<&str>) -> Result<Option<Self>> {
-        Ok(c.query_row("SELECT l.id,l.total,l.retained_from,l.updated_at,l.invocation_id,json_extract(i.registration,'$.job.jobId') AS job
-         FROM derivation_logs l JOIN invocations i ON i.id=l.invocation_id
-         WHERE l.run_key=?1 AND l.drv_path=?2 AND (?3 IS NULL OR l.invocation_id=?3 OR job=?3)
-         ORDER BY (l.invocation_id=?3) DESC,l.updated_at DESC,l.id DESC LIMIT 1",params![key,drv,job],|r|
-         Ok(Self{id:r.get(0)?,total:r.get(1)?,retained_from:r.get(2)?,updated_at:r.get(3)?,invocation_id:r.get(4)?,job_id:r.get(5)?,truncated:r.get::<_,i64>(2)?>0})).optional()?)
+        let sql = "SELECT l.id, l.total, l.retained_from, l.updated_at, l.invocation_id,
+                          json_extract(i.registration,'$.job.jobId') AS job
+                   FROM derivation_logs l JOIN invocations i ON i.id=l.invocation_id
+                   WHERE l.run_key=?1 AND l.drv_path=?2
+                     AND (?3 IS NULL OR l.invocation_id=?3 OR job=?3)
+                   ORDER BY (l.invocation_id=?3) DESC, l.updated_at DESC, l.id DESC LIMIT 1";
+        Ok(c.query_row(sql, params![key, drv, job], |r| {
+            let retained_from = r.get(2)?;
+            Ok(Self {
+                id: r.get(0)?,
+                total: r.get(1)?,
+                retained_from,
+                updated_at: r.get(3)?,
+                invocation_id: r.get(4)?,
+                job_id: r.get(5)?,
+                truncated: retained_from > 0,
+            })
+        })
+        .optional()?)
     }
     async fn next(&self, app: &App, start: i64, end: i64) -> Result<bytes::Bytes> {
         let b = app.db.with(|c| {

@@ -19,11 +19,11 @@ export async function startCollector({ databasePath, httpPort = 0, grpcPort = 0,
     NIX_CI_LIVE_DEV_TOKEN_FILE: auth.tokenFile, NIX_CI_LIVE_OIDC_AUDIENCE: auth.audience,
     NIX_CI_LIVE_DIST: staticDirectory,
   };
-  const bin = 'collector/target/release/nix-ci-live';
+  const bin = 'target/release/nix-ci-live';
   // The standalone Action test checks out the reporter source without the CI build step.
   const child = existsSync(root + bin)
     ? spawn(root + bin, [], { cwd: root, env })
-    : spawn('cargo', ['run', '--locked', '--manifest-path', 'collector/Cargo.toml'], { cwd: root, env });
+    : spawn('cargo', ['run', '--locked', '--bin', 'nix-ci-live'], { cwd: root, env });
   let errors = '';
   child.stderr.on('data', chunk => { errors = (errors + chunk).slice(-4096); });
   const exited = once(child, 'exit');

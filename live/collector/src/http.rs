@@ -120,38 +120,53 @@ async fn events(State(app): State<App>, headers: HeaderMap, method: Method) -> A
     let mut rx = app.changes.subscribe();
     let revision = app.db.with(store::revision)?;
     let stream = async_stream::stream! {
-        let _permit=permit;
-        yield event("ready",json!({"revision":revision,"runId":null}));
-        let mut interval=tokio::time::interval(Duration::from_secs(15));
+        let _permit = permit;
+        yield event("ready", json!({"revision":revision,"runId":null}));
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         interval.tick().await;
-        loop{
-            let signal=tokio::select!{
-                _=app.shutdown.cancelled()=>break,
-                _=interval.tick()=>None,
-                change=rx.recv()=>match change{
-                    Ok(c)=>Some(c),
-                    Err(RecvError::Closed)=>break,
-                    Err(RecvError::Lagged(_))=>Some(Change::Access)
+        loop {
+            let signal = tokio::select! {
+                _ = app.shutdown.cancelled() => break,
+                _ = interval.tick() => None,
+                change = rx.recv() => match change {
+                    Ok(c) => Some(c),
+                    Err(RecvError::Closed) => break,
+                    // Slow viewers must refresh their complete, authorized list.
+                    Err(RecvError::Lagged(_)) => Some(Change::Access)
                 }
             };
-            let access=match signal{
-                Some(Change::Invalidate(_))=>accounts::cached_viewer(&app,&headers),
-                _=>accounts::viewer(&app,&headers).await,
+            // Never deliver a run ID using the permissions from stream setup.
+            let access = match signal {
+                Some(Change::Invalidate(_)) => accounts::cached_viewer(&app, &headers),
+                _ => accounts::viewer(&app, &headers).await,
             };
-            let ids=match access{
-                Ok(v)=>v,
-                Err(e) if e.status==401=>{yield event("auth",json!({}));break}
-                Err(_)=>{yield event("access",json!({}));continue}
-            };
-            let Ok(revision)=app.db.with(store::revision) else{break};
-            match signal{
-                Some(Change::Invalidate(key))=>{
-                    if ids.is_some() && !key.as_deref().is_some_and(|key|app.db.with(|c|store::run(c,key)).ok().flatten().is_some_and(|r|allowed(ids.as_ref(),&r))){continue}
-                    yield event("invalidate",json!({"revision":revision,"runId":key}));
+            let ids = match access {
+                Ok(v) => v,
+                Err(e) if e.status == 401 => {
+                    yield event("auth", json!({}));
+                    break
                 }
-                Some(Change::Access)=>yield event("access",json!({})),
-                None=>yield event("invalidate",json!({"revision":revision,"runId":null,"reason":"liveness"})),
+                Err(_) => {
+                    yield event("access", json!({}));
+                    continue
+                }
+            };
+            let Ok(revision) = app.db.with(store::revision) else { break };
+            match signal {
+                Some(Change::Invalidate(key)) => {
+                    if let Some(ids) = &ids {
+                        let Some(id) = &key else { continue };
+                        let Ok(Some(run)) = app.db.with(|c| store::run(c,id)) else { continue };
+                        if !allowed(Some(ids), &run) { continue }
+                    }
+                    yield event("invalidate", json!({"revision":revision,"runId":key}));
+                }
+                Some(Change::Access) => {
+                    yield event("access", json!({}));
+                    yield event("invalidate", json!({"revision":revision,"runId":null}));
+                }
+                None => yield event("invalidate", json!({"revision":revision,"runId":null,"reason":"liveness"})),
             }
         }
     };
@@ -282,4 +297,49 @@ pub fn router(app: App, addr: std::net::SocketAddr) -> anyhow::Result<Router> {
         .fallback_service(ServeDir::new(dist).append_index_html_on_directories(false))
         .layer(middleware::from_fn_with_state(policy, guard))
         .with_state(app))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Db;
+    use tokio::net::TcpListener;
+
+    // This is the production Fly topology. A second task trying to use the
+    // writer must never block HTTP on a machine with one runtime worker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn health_stays_available_during_writer_contention() -> anyhow::Result<()> {
+        let db = Db::open(":memory:")?;
+        let app = App::test(db.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let router = router(app, addr)?;
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let (release, wait) = std::sync::mpsc::channel();
+        let (held, active) = tokio::sync::oneshot::channel();
+        let holder = db.clone();
+        let writer = tokio::task::spawn_blocking(move || {
+            holder.write(|_| {
+                let _ = held.send(());
+                wait.recv_timeout(Duration::from_secs(5))?;
+                Ok(())
+            })
+        });
+        active.await?;
+        let (attempt, pending) = tokio::sync::oneshot::channel();
+        let read = tokio::spawn(async move {
+            let _ = attempt.send(());
+            db.with(store::revision)
+        });
+        pending.await?;
+        let probe = reqwest::get(format!("http://{addr}/healthz"));
+        let reply = tokio::time::timeout(Duration::from_secs(2), probe).await??;
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert!(!read.is_finished());
+        release.send(())?;
+        writer.await??;
+        assert_eq!(read.await??, 0);
+        server.abort();
+        Ok(())
+    }
 }

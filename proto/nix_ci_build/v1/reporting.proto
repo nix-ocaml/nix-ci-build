@@ -142,7 +142,8 @@ message Event {
   reserved 27, 28;
   // Exact bytes, including ANSI sequences and partial lines. Offset zero
   // begins a new file, including after replacement or truncation.
-  bytes log_chunk = 29;
+  // An explicit empty chunk truncates the file. Missing bytes are invalid.
+  optional bytes log_chunk = 29;
   optional uint64 log_offset = 30;
 }
 

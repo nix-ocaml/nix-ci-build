@@ -309,7 +309,7 @@ fn chunk(sequence: u64, offset: usize, bytes: &[u8]) -> wire::Event {
         kind: "log_chunk".into(),
         drv_path: DRV.into(),
         log_offset: Some(offset as u64),
-        log_chunk: bytes.to_vec(),
+        log_chunk: Some(bytes.to_vec()),
         ..Default::default()
     }
 }

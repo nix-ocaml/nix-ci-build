@@ -179,7 +179,9 @@ fn upsert_at(c: &Connection, input: &Value, overwrite: bool, at: i64) -> Result<
     let changed = prev.as_deref() != Some(&data);
     if changed {
         c.execute("INSERT INTO runs (run_key,repository_id,run_id,run_attempt,metadata,registered_at,updated_at)
-            VALUES (?,?,?,?,?,?,?) ON CONFLICT(run_key) DO UPDATE SET repository_id=excluded.repository_id,metadata=excluded.metadata,updated_at=excluded.updated_at",
+            VALUES (?,?,?,?,?,?,?) ON CONFLICT(run_key) DO UPDATE SET
+            repository_id=excluded.repository_id, metadata=excluded.metadata,
+            updated_at=excluded.updated_at",
             params![key,v["repositoryId"].as_str(),v["runId"].as_str(),v["runAttempt"].as_i64(),data,at,now_ms()])?;
     }
     c.execute(
@@ -190,7 +192,11 @@ fn upsert_at(c: &Connection, input: &Value, overwrite: bool, at: i64) -> Result<
 }
 pub fn backfill(c: &Connection) -> Result<()> {
     // Older volumes predate the runs table. Keep immutable invocation IDs and sequence cursors intact.
-    let mut stmt=c.prepare("SELECT id,run_key,registration,registered_at FROM invocations WHERE NOT EXISTS (SELECT 1 FROM runs WHERE runs.run_key=invocations.run_key) ORDER BY registered_at,id")?;
+    let mut stmt = c.prepare(
+        "SELECT id,run_key,registration,registered_at FROM invocations
+         WHERE NOT EXISTS (SELECT 1 FROM runs WHERE runs.run_key=invocations.run_key)
+         ORDER BY registered_at,id",
+    )?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let (key, _) = upsert_at(c, &parse(r, "registration")?["run"], false, r.get(3)?)?;
@@ -227,11 +233,16 @@ pub fn github(c: &Connection, key: &str) -> Result<Option<Value>> {
 }
 pub fn invocations(c: &Connection, key: &str) -> Result<Vec<Value>> {
     let id = resolve(c, key)?;
-    Ok(c.prepare("SELECT registration,registered_at FROM invocations WHERE run_key=? ORDER BY registered_at,id")?.query_map([id.as_deref().unwrap_or(key)],|r|{
-        let mut v=parse(r,"registration")?;
-        v["registeredAtMs"]=r.get::<_,i64>(1)?.into();
+    Ok(c.prepare(
+        "SELECT registration,registered_at FROM invocations
+           WHERE run_key=? ORDER BY registered_at,id",
+    )?
+    .query_map([id.as_deref().unwrap_or(key)], |r| {
+        let mut v = parse(r, "registration")?;
+        v["registeredAtMs"] = r.get::<_, i64>(1)?.into();
         Ok(v)
-    })?.collect::<rusqlite::Result<_>>()?)
+    })?
+    .collect::<rusqlite::Result<_>>()?)
 }
 // The partial-index predicate must stay identical to events_summary.
 const SUMMARY_SQL:&str = "SELECT invocation_id,stream_id,received_at,event FROM events WHERE id IN (

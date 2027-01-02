@@ -38,13 +38,8 @@ jobs:
         working-directory: live
       - run: npm run build
         working-directory: live
-      - name: Check collector formatting
-        run: cargo fmt --manifest-path live/collector/Cargo.toml --check
-      - name: Check the plan importer
-        working-directory: live/plan-import
-        run: |
-          cargo fmt --check
-          cargo test --locked --release
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path live/Cargo.toml --all --check
       - run: npx playwright install --with-deps chromium
         working-directory: live
       - run: npm test

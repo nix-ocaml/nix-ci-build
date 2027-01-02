@@ -1,0 +1,3 @@
+[workspace]
+members = ["collector", "plan-import"]
+resolver = "3"

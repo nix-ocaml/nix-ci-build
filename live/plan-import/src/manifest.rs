@@ -248,12 +248,22 @@ impl<'de> Visitor<'de> for Graph {
 // retained value and string and reject duplicate keys before normalization.
 struct Budget(usize);
 
+/// Apply the same retained-value limit to worker JSON as to plan metadata.
+/// An archive's decompressed byte count alone does not bound the number of
+/// entries serde_json can allocate.
+pub fn bounded_json(input: impl Read, budget: usize) -> Result<Value> {
+    let mut de = serde_json::Deserializer::from_reader(input);
+    let value = (&mut Budget(budget)).deserialize(&mut de)?;
+    de.end()?;
+    Ok(value)
+}
+
 impl Budget {
     fn spend<E: Error>(&mut self, cost: usize) -> Result<(), E> {
         self.0 = self
             .0
             .checked_sub(cost)
-            .ok_or_else(|| E::custom("JSON exceeds plan budget"))?;
+            .ok_or_else(|| E::custom("JSON exceeds memory budget"))?;
         Ok(())
     }
 }

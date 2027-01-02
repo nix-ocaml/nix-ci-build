@@ -173,6 +173,26 @@ fn count(db: &Db, table: &str) -> Result<i64> {
     })
 }
 
+#[test]
+fn worker_plan_can_exceed_the_live_batch_size() -> Result<()> {
+    let mut files = files(manifest(), PLAN);
+    let planner = read(&files, "plan/", json!({"kind":"plan"}))?;
+    let downloads = vec![format!("/nix/store/{}-lib", "a".repeat(32)); 90_000];
+    let row = json!({"time":2,"groupId":"base","type":"plan","plan":{"downloads":downloads}});
+    assert!(row.to_string().len() > 4 << 20);
+    files.insert("reports/base/events.jsonl".into(), row);
+    let worker = read(
+        &files,
+        "reports/base/",
+        json!({"kind":"worker","planner":planner.headers[0],"groupId":"base"}),
+    )?;
+    let db = db()?;
+    persist(&db, "worker", &worker)?;
+    let events = &report(&db, "worker", 0)?["events"];
+    assert_eq!(events[2]["labels"]["downloads"], "90000");
+    Ok(())
+}
+
 #[tokio::test]
 async fn plan_worker_and_combined_imports_share_evidence() -> Result<()> {
     let db = db()?;

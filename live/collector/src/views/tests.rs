@@ -492,3 +492,27 @@ async fn planner_masks_and_identities_survive_worker_plan_repeats() -> Result<()
     assert!(item["durationSeconds"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn graph_pages_preserve_label_collation_and_collapse_duplicate_edges() -> Result<()> {
+    let app = fixture()?;
+    let mut rows = vec![json!({"drvPath":"root","dependencies":["1","2","3","4","5","6","1"]})];
+    for (i, name) in ["Zlib", "Eclair", "éclair", "_foo", "libpq", "Libpq"]
+        .iter()
+        .enumerate()
+    {
+        rows.push(json!({"drvPath":(i+1).to_string(),"name":name}));
+    }
+    let run = publish(&app, 1, json!([{"kind":"plan","derivations":rows}]))?;
+    let graph = ask(&app, &run, json!({"graph":"root"})).await?;
+    let names: Vec<_> = array(&graph["items"])
+        .iter()
+        .map(|r| s(&r["name"]))
+        .collect();
+    assert_eq!(
+        names,
+        ["_foo", "Eclair", "éclair", "libpq", "Libpq", "Zlib"]
+    );
+    assert_eq!(graph["missingEdges"], 0);
+    Ok(())
+}

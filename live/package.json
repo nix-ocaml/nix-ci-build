@@ -8,11 +8,11 @@
   },
   "scripts": {
     "build": "npm run build:collector && npm run build:web",
-    "build:collector": "cargo build --locked --release --manifest-path collector/Cargo.toml",
+    "build:collector": "cargo build --locked --release --bin nix-ci-live",
     "build:web": "node build-web.mjs",
-    "start": "./collector/target/release/nix-ci-live",
+    "start": "./target/release/nix-ci-live",
     "pretest": "npm run build:collector",
-    "test": "cargo test --locked --release --manifest-path collector/Cargo.toml && node --test *.test.mjs web/*.test.mjs"
+    "test": "cargo test --locked --release --workspace && node --test *.test.mjs web/*.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "6.0.3",

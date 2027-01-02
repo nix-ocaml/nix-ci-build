@@ -178,6 +178,8 @@ test('log rotation and gaps commit atomically with stream receipts', async t => 
   await publish(chunk(3, 0, 'new'));
   assert.equal((await page()).text, 'new');
   await assert.rejects(publish(chunk(3, 0, 'different')), { code: grpc.status.ALREADY_EXISTS });
+  await assert.rejects(publish({ ...chunk(4, 0, []), logChunk: undefined }), { code: grpc.status.INVALID_ARGUMENT });
+  assert.equal((await page()).text, 'new');
   await publish(chunk(4, 0, []));
   assert.equal(await page(), null);
 });

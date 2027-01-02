@@ -1,3 +1,4 @@
+mod codec;
 use crate::{App, archive, canonical, digest, logs, now_ms, store, validate};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
@@ -83,22 +84,23 @@ fn prepare(items: Vec<wire::Event>) -> Result<Batch> {
         let record = if e.kind == "log_chunk" {
             let at = e.occurred_at_ms.context("occurredAtMs is required")?;
             let offset = e.log_offset.unwrap_or(0);
+            let bytes = e.log_chunk.context("logChunk is required")?;
             ensure!(
                 (0..=store::MAX_SAFE).contains(&at)
                     && DRV.is_match(&e.drv_path)
-                    && (offset == 0 || !e.log_chunk.is_empty())
-                    && e.log_chunk.len() <= 128 << 10
-                    && offset <= store::MAX_SAFE as u64 - e.log_chunk.len() as u64,
+                    && (offset == 0 || !bytes.is_empty())
+                    && bytes.len() <= 128 << 10
+                    && offset <= store::MAX_SAFE as u64 - bytes.len() as u64,
                 "Invalid derivation log"
             );
             let mut receipt = json!({"sequence":sequence,"occurredAtMs":at,"kind":"log_chunk","drvPath":e.drv_path,"logOffset":offset});
-            size += 1 + canonical(&receipt).len() + e.log_chunk.len();
-            receipt["digest"] = digest(&e.log_chunk).into();
+            size += 1 + canonical(&receipt).len() + bytes.len();
+            receipt["digest"] = digest(&bytes).into();
             Record {
                 sequence,
                 stored: canonical(&receipt),
                 legacy: None,
-                log: Some((receipt, e.log_chunk)),
+                log: Some((receipt, bytes)),
             }
         } else {
             ensure!(
@@ -135,38 +137,81 @@ fn prepare(items: Vec<wire::Event>) -> Result<Batch> {
 }
 
 fn append(db: &crate::Db, inv: &str, stream: &str, key: &str, batch: Batch) -> Result<(i64, bool)> {
-    db.write(|c|{
-        c.execute("INSERT OR IGNORE INTO streams(invocation_id,id) VALUES (?,?)",params![inv,stream])?;
-        let through:i64=c.query_row("SELECT last_sequence FROM streams WHERE invocation_id=? AND id=?",params![inv,stream],|r|r.get(0))?;
-        let mut last=through;
-        let (mut changed,mut log)=(false,false);
-        let now=now_ms();
-        let mut insert=c.prepare_cached("INSERT INTO events(invocation_id,stream_id,sequence,received_at,event) VALUES(?,?,?,?,?)")?;
-        for record in batch.records{
-            if record.sequence<=last{
-                let previous=c.query_row("SELECT event FROM events WHERE invocation_id=? AND stream_id=? AND sequence=?",params![inv,stream,record.sequence],|r|r.get::<_,String>(0)).optional()?;
-                if previous.as_ref().is_none_or(|p|p!=&record.stored && Some(p)!=record.legacy.as_ref()){
-                    return Err(conflict(Status::already_exists("Conflicting duplicate event"),through).into())
+    db.write(|c| {
+        c.execute(
+            "INSERT OR IGNORE INTO streams(invocation_id,id) VALUES (?,?)",
+            params![inv, stream],
+        )?;
+        let through: i64 = c.query_row(
+            "SELECT last_sequence FROM streams WHERE invocation_id=? AND id=?",
+            params![inv, stream],
+            |r| r.get(0),
+        )?;
+        let mut last = through;
+        let (mut changed, mut log) = (false, false);
+        let now = now_ms();
+        let mut insert = c.prepare_cached(
+            "INSERT INTO events(invocation_id,stream_id,sequence,received_at,event)
+             VALUES(?,?,?,?,?)",
+        )?;
+        for record in batch.records {
+            if record.sequence <= last {
+                // A legacy dictionary may still be inline during compaction.
+                let previous = c
+                    .query_row(
+                        "SELECT event FROM events
+                     WHERE invocation_id=? AND stream_id=? AND sequence=?",
+                        params![inv, stream, record.sequence],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()?;
+                if previous
+                    .as_ref()
+                    .is_none_or(|p| p != &record.stored && Some(p) != record.legacy.as_ref())
+                {
+                    return Err(conflict(
+                        Status::already_exists("Conflicting duplicate event"),
+                        through,
+                    )
+                    .into());
                 }
-                continue
+                continue;
             }
-            if record.sequence!=last+1{
-                return Err(conflict(Status::failed_precondition(format!("Event sequence gap: expected {}",last+1)),through).into())
+            if record.sequence != last + 1 {
+                return Err(conflict(
+                    Status::failed_precondition(format!(
+                        "Event sequence gap: expected {}",
+                        last + 1
+                    )),
+                    through,
+                )
+                .into());
             }
-            insert.execute(params![inv,stream,record.sequence,now,record.stored])?;
-            if let Some((event,bytes))=record.log{
-                if !logs::save(c,key,inv,&event,&bytes,now)?{return Err(Status::invalid_argument("Non-contiguous log offset").into())}
-                log=true;
-            }else{changed=true}
-            last=record.sequence;
+            insert.execute(params![inv, stream, record.sequence, now, record.stored])?;
+            if let Some((event, bytes)) = record.log {
+                if !logs::save(c, key, inv, &event, &bytes, now)? {
+                    return Err(Status::invalid_argument("Non-contiguous log offset").into());
+                }
+                log = true;
+            } else {
+                changed = true
+            }
+            last = record.sequence;
         }
-        if last!=through{
-            if log{logs::trim(c,128<<20)?}
-            archive::save_blocks(c,&batch.blocks)?;
-            c.execute("UPDATE streams SET last_sequence=? WHERE invocation_id=? AND id=?",params![last,inv,stream])?;
+        if last != through {
+            if log {
+                logs::trim(c, 128 << 20)?
+            }
+            archive::save_blocks(c, &batch.blocks)?;
+            c.execute(
+                "UPDATE streams SET last_sequence=? WHERE invocation_id=? AND id=?",
+                params![last, inv, stream],
+            )?;
         }
-        if changed{store::bump(c,key)?;}
-        Ok((last,changed))
+        if changed {
+            store::bump(c, key)?;
+        }
+        Ok((last, changed))
     })
 }
 
@@ -184,19 +229,37 @@ impl Reporting for Ingress {
         app.auth.authorize(&p, &registration)?;
         let id = request.into_inner().invocation_id;
         let data = canonical(&registration);
-        let db = app.db.clone();
-        let inv = id.clone();
-        let (key,changed)=tokio::task::spawn_blocking(move||db.write(|c|{
-            let existing=c.query_row("SELECT registration,run_key FROM invocations WHERE id=?",[&inv],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
-            if let Some((old,key))=existing{
-                if old!=data{return Err(Status::already_exists("Invocation ID already belongs to different metadata").into())}
-                return Ok((key,false))
-            }
-            let (key,_)=store::upsert_run(c,&registration["run"],false).map_err(|_|Status::already_exists("Run belongs to another repository"))?;
-            c.execute("INSERT INTO invocations(id,run_key,registration,registered_at) VALUES(?,?,?,?)",params![inv,key,data,now_ms()])?;
-            store::bump(c,&key)?;
-            Ok((key,true))
-        })).await.map_err(internal)?.map_err(failure)?;
+        let inv = &id;
+        let (key, changed) = app
+            .db
+            .write(|c| {
+                let existing = c
+                    .query_row(
+                        "SELECT registration,run_key FROM invocations WHERE id=?",
+                        [inv],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()?;
+                if let Some((old, key)) = existing {
+                    if old != data {
+                        return Err(Status::already_exists(
+                            "Invocation ID already belongs to different metadata",
+                        )
+                        .into());
+                    }
+                    return Ok((key, false));
+                }
+                let (key, _) = store::upsert_run(c, &registration["run"], false)
+                    .map_err(|_| Status::already_exists("Run belongs to another repository"))?;
+                c.execute(
+                    "INSERT INTO invocations(id,run_key,registration,registered_at)
+                 VALUES(?,?,?,?)",
+                    params![inv, key, data, now_ms()],
+                )?;
+                store::bump(c, &key)?;
+                Ok((key, true))
+            })
+            .map_err(failure)?;
         if changed {
             app.changed(Some(&key))
         }

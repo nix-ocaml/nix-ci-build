@@ -14,11 +14,27 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Read, Seek},
     path::Path,
     sync::LazyLock,
 };
 use zip::ZipArchive;
+
+// Hash planner members during normalization. Repeated manifests can take
+// the cheaper hash-only path before deciding whether to import them again.
+struct ManifestReader<'a> {
+    input: &'a mut dyn Read,
+    hash: Option<&'a mut Sha256>,
+}
+impl Read for ManifestReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.input.read(buf)?;
+        if let Some(hash) = &mut self.hash {
+            hash.update(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
 
 const MANIFEST: &str = "plan/execution-plan.json";
 
@@ -38,20 +54,10 @@ impl Files {
         ensure!(size <= 64 << 20, "Archive exceeds size limit");
         // zip indexes by name. Reject shadowed entries before choosing any
         // report based on that index, including a second execution plan.
-        let mut tail = vec![0; size.min(65535 + 22) as usize];
-        file.seek(SeekFrom::End(-(tail.len() as i64)))?;
-        file.read_exact(&mut tail)?;
-        let eocd = tail
-            .windows(22)
-            .rposition(|b| b.starts_with(b"PK\x05\x06"))
-            .context("Missing ZIP directory")?;
-        let count = u16::from_le_bytes(tail[eocd + 10..eocd + 12].try_into()?);
+        let count = super::zip_count::entry_count(&mut file)?;
         file.rewind()?;
         let mut zip = ZipArchive::new(file)?;
-        ensure!(
-            zip.len() <= 100000 && (count == u16::MAX || zip.len() == count as usize),
-            "Invalid ZIP directory"
-        );
+        ensure!(zip.len() == count, "Invalid ZIP directory");
         let prefix = match kind {
             "plan" => "plan/",
             "worker" => "reports/",
@@ -97,7 +103,18 @@ impl Files {
         if !self.members.contains_key(key) {
             return Ok(Value::Null);
         }
-        self.consume(key, |r| Ok(serde_json::from_reader(BufReader::new(r))?))
+        let limit = if key.ends_with("/results.json") {
+            128 << 20
+        } else {
+            16 << 20
+        };
+        ensure!(
+            self.members[key].1 <= limit as u64,
+            "Oversized report member"
+        );
+        self.consume(key, |r| {
+            nix_ci_plan_import::bounded_json(BufReader::new(r), limit)
+        })
     }
     fn digest(&mut self) -> Result<String> {
         self.consume(MANIFEST, |r| {
@@ -115,22 +132,26 @@ impl Files {
             self.consume(&key, |input| {
                 let mut reader = BufReader::new(input);
                 let mut seq = 0;
+                // A worker's plan can occupy one line before normalization
+                // splits it into dictionary events. Bound both the raw row
+                // and the decoded JSON independently of live gRPC batches.
+                const MAX_LINE: usize = 32 << 20;
                 let mut line = Vec::new();
                 loop {
                     line.clear();
                     if reader
                         .by_ref()
-                        .take((4 << 20) + 1)
+                        .take(MAX_LINE as u64 + 1)
                         .read_until(b'\n', &mut line)?
                         == 0
                     {
                         break;
                     }
-                    ensure!(line.len() <= 4 << 20, "Event line too long");
+                    ensure!(line.len() <= MAX_LINE, "Event line too long");
                     if line == b"\n" {
                         continue;
                     }
-                    let raw: Value = serde_json::from_slice(&line)?;
+                    let raw = nix_ci_plan_import::bounded_json(line.as_slice(), 128 << 20)?;
                     ensure!(
                         s(&raw["groupId"]).is_empty() || raw["groupId"] == report["groupId"],
                         "Inconsistent event group"
@@ -254,14 +275,19 @@ pub fn read(path: &Path, run: &Value, jobs: &[Value], options: &Value) -> Result
         let previous = options.get("previous").filter(|prev| {
             prev["planDigest"].is_string() && run_key(&prev["registration"]["run"]) == run_key(run)
         });
-        if previous.is_some() || kind == "plan" {
+        if previous.is_some() {
             plan_digest = Some(files.digest()?)
         }
         if previous.is_some_and(|p| p["planDigest"].as_str() == plan_digest.as_deref()) {
             previous
         } else {
+            let mut hash = (kind == "plan").then(Sha256::new);
             plan = files.consume(MANIFEST, |input| {
-                nix_ci_plan_import::import(BufReader::new(input), |row, block| {
+                let reader = ManifestReader {
+                    input,
+                    hash: hash.as_mut(),
+                };
+                nix_ci_plan_import::import(BufReader::new(reader), |row, block| {
                     if same_attempt {
                         if let Some((id, data)) = block {
                             prepared.blocks.insert(id, data);
@@ -271,6 +297,7 @@ pub fn read(path: &Path, run: &Value, jobs: &[Value], options: &Value) -> Result
                     Ok(())
                 })
             })?;
+            plan_digest = hash.map(|hash| hex::encode(hash.finalize()));
             None
         }
     };

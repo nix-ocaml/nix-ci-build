@@ -461,8 +461,7 @@ that affect the service. Pull requests use disposable credentials in tests.
 ## Development
 
 ```sh
-(cd live/plan-import && cargo fmt --check && cargo test --locked --release)
-(cd live/collector && cargo fmt --check)
+(cd live && cargo fmt --all --check)
 npm --prefix live run build
 npm --prefix live test
 ```

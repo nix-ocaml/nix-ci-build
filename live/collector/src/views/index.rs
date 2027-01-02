@@ -66,6 +66,22 @@ impl Catalog {
     }
 }
 
+// Read only the fields needed by the search index. In particular, don't
+// build a JSON object tree for every output and input selection in the graph.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Definition {
+    drv_path: String,
+    name: Option<String>,
+    system: Option<String>,
+    #[serde(default)]
+    attributes: Vec<String>,
+    #[serde(default)]
+    identities: Vec<Identity>,
+    #[serde(default)]
+    dependencies: Vec<String>,
+}
+
 #[derive(Default)]
 struct Builder {
     rows: Vec<Row>,
@@ -77,38 +93,46 @@ struct Builder {
 
 impl Builder {
     fn add(&mut self, defs: &[Value], block: Option<usize>, bytes: usize) -> Result<()> {
+        self.index(
+            defs.iter()
+                .map(Definition::deserialize)
+                .collect::<serde_json::Result<_>>()?,
+            block,
+            bytes,
+        )
+    }
+
+    fn index(&mut self, defs: Vec<Definition>, block: Option<usize>, bytes: usize) -> Result<()> {
         self.bytes += bytes;
         ensure!(self.bytes <= 96 * MIB, "Graph exceeds package index limit");
-        for (offset, def) in defs.iter().enumerate() {
-            let path = s(&def["drvPath"]);
-            if !self.seen.insert(path.to_owned()) {
+        for (offset, def) in defs.into_iter().enumerate() {
+            if !self.seen.insert(def.drv_path.clone()) {
                 continue;
             }
-            self.edges += array(&def["dependencies"]).len();
+            self.edges += def.dependencies.len();
+            let position = self.rows.len();
             ensure!(
-                self.edges <= MAX_EDGES && self.rows.len() < MAX_ROWS,
+                self.edges <= MAX_EDGES && position < MAX_ROWS,
                 "Too many package edges or nodes"
             );
-            let inputs: HashSet<_> = strings(&def["dependencies"]).collect();
-            for &input in &inputs {
-                self.parents
-                    .entry(input.to_owned())
-                    .or_default()
-                    .push(self.rows.len());
+            let mut input_count = 0;
+            for input in def.dependencies {
+                let parents = self.parents.entry(input).or_default();
+                // All occurrences of an edge for this row arrive together.
+                if parents.last() != Some(&position) {
+                    parents.push(position);
+                    input_count += 1;
+                }
             }
             self.rows.push(Row {
-                drv_path: path.to_owned(),
-                name: def["name"].as_str().map(String::from),
-                system: def["system"].as_str().map(String::from),
-                attributes: strings(&def["attributes"]).map(String::from).collect(),
-                identities: if def["identities"].is_array() {
-                    serde_json::from_value(def["identities"].clone())?
-                } else {
-                    Vec::new()
-                },
+                drv_path: def.drv_path,
+                name: def.name,
+                system: def.system,
+                attributes: def.attributes,
+                identities: def.identities,
                 block,
                 offset,
-                input_count: inputs.len(),
+                input_count,
                 reverse: Vec::new(),
             });
         }
@@ -413,11 +437,7 @@ async fn build(app: &App, source: Plan) -> Result<()> {
         .buffered(4);
     while let Some((i, block)) = blocks.next().await {
         let data = block?;
-        builder.add(
-            &serde_json::from_slice::<Vec<Value>>(&data)?,
-            Some(i),
-            data.len(),
-        )?;
+        builder.index(serde_json::from_slice(&data)?, Some(i), data.len())?;
         tokio::task::yield_now().await;
     }
     builder.add(&source.inline[source.planner_count..], None, 0)?;

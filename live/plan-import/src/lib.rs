@@ -4,7 +4,7 @@ mod manifest;
 mod nodes;
 
 use anyhow::{Context, Result, ensure};
-pub use manifest::{Canonical, JsNumbers};
+pub use manifest::{Canonical, JsNumbers, bounded_json};
 use nodes::{Definition, Nodes};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
