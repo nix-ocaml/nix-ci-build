@@ -29,8 +29,8 @@ export async function atomicWrite(path, data) {
   await syncDirectory(join(path, '..'));
 }
 
-// The durable queue contains binary protobuf, not raw builder output. Persist
-// each event before attempting delivery, and persist ACKs before removing it.
+// The binary spool can contain private derivation output. Persist each event
+// before attempting delivery, and persist ACKs before removing it.
 // Crashes can cause an exact replay but cannot turn a pending event into loss.
 export class DurableSpool {
   static async open(directory, registration, { streamId = randomUUID(), maxBytes = 256 * 1024 * 1024, maxEvents = 100_000 } = {}) {

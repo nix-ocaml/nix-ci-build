@@ -14,35 +14,39 @@ export function graphStorageFromEnv(env, request = fetch) {
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
     throw new Error('Expected a private HTTPS bucket URL without credentials, query or fragment');
   const signer = new AwsClient({ service: 's3', region: env.NIX_CI_LIVE_GRAPH_REGION || 'auto', accessKeyId, secretAccessKey });
-  const send = async (method, id, signal, body) => {
-    const target = new URL('graphs/v1/' + id + '.json.zst', url);
+  const send = async (method, key, signal, body) => {
+    const target = new URL(key, url);
     const headers = body ? { 'if-none-match': '*', 'content-type': 'application/zstd' } : {};
     const signed = await signer.sign(target, { method, headers, body, redirect: 'error',
       signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]) });
     return request(signed);
   };
-  return {
-    namespace: digest(url.href),
+  const storage = (key, namespace) => ({
+    namespace,
     async put(id, data, signal) {
-      const response = await send('PUT', id, signal, data);
+      const response = await send('PUT', key(id), signal, data);
       await response.body?.cancel();
-      if (!response.ok && response.status !== 412) throw new Error('Graph upload failed');
+      if (!response.ok && response.status !== 412) throw new Error('Block upload failed');
     },
     async get(id, signal) {
-      const response = await send('GET', id, signal);
+      const response = await send('GET', key(id), signal);
       if (!response.ok) {
         await response.body?.cancel();
-        throw new Error('Graph download failed');
+        throw new Error('Block download failed');
       }
       let length = 0;
       const chunks = [];
       for await (const chunk of response.body) {
         length += chunk.length;
-        if (length > 2 * 1024 * 1024) throw new Error('Oversized graph block');
+        if (length > 2 * 1024 * 1024) throw new Error('Oversized block');
         chunks.push(chunk);
       }
       return Buffer.concat(chunks);
     },
+  });
+  return {
+    ...storage(id => 'graphs/v1/' + id + '.json.zst', digest(url.href)),
+    logs: storage(id => 'logs/v1/' + id + '.zst', digest(url.href + 'logs/v1/')),
   };
 }
 
@@ -71,7 +75,7 @@ export async function offloadBlock(db, remote, signal) {
   return true;
 }
 
-export function startOffload(db, remote, onWarning = console.warn) {
+export function startOffload(db, remote, onWarning = console.warn, upload = offloadBlock) {
   if (!remote) return async () => {};
   const controller = new AbortController();
   const { signal } = controller;
@@ -79,11 +83,11 @@ export function startOffload(db, remote, onWarning = console.warn) {
   async function pass() {
     try {
       for (let i = 0; i < 32 && !signal.aborted; i++) {
-        if (!await offloadBlock(db, remote, signal)) break;
+        if (!await upload(db, remote, signal)) break;
       }
       failures = 0;
     } catch {
-      if (!signal.aborted && ++failures === 1) onWarning('Graph upload failed. Keeping local blocks and retrying.');
+      if (!signal.aborted && ++failures === 1) onWarning((upload === offloadBlock ? 'Graph' : 'Log') + ' upload failed. Keeping local blocks and retrying.');
     }
     if (!signal.aborted) {
       timer = setTimeout(schedule, Math.min(300000, 5000 * 2 ** failures));

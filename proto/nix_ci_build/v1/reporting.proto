@@ -57,7 +57,9 @@ message RegisterResponse {
   string invocation_id = 1;
   string run_key = 2;
   string report_url = 3;
-  bool accepts_logs = 4;
+  reserved 4;
+  // Stream only to a collector that understands incremental log records.
+  bool accepts_log_chunks = 5;
 }
 
 message MatrixJob {
@@ -100,8 +102,8 @@ message Derivation {
 
 // A compact normalized event. Metadata dictionaries (matrixJobs/derivations)
 // are sent once when discovered; activity/progress events carry only deltas.
-// No arbitrary environment variables or command output. Redacted log snapshots
-// require explicit opt-in on both ends. The collector bounds all fields.
+// Derivation log chunks use the same acknowledgement stream, with separate
+// storage and access through a dedicated read endpoint.
 message Event {
   // Monotonic, contiguous, starting at 1 within each producer stream. Timestamps
   // are for display; identity and ordering always use stream + sequence.
@@ -135,8 +137,11 @@ message Event {
   // old completed activity appear to finish when a snapshot is uploaded.
   optional int64 started_at_ms = 25;
   optional int64 finished_at_ms = 26;
-  string log_tail = 27;
-  bool log_truncated = 28;
+  reserved 27, 28;
+  // Exact bytes, including ANSI sequences and partial lines. Offset zero
+  // begins a new file, including after replacement or truncation.
+  bytes log_chunk = 29;
+  uint64 log_offset = 30;
 }
 
 message EventBatch {

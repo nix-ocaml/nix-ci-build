@@ -1,21 +1,22 @@
 import { constants } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import { LOG_BYTES, LOG_PATH, redactLog } from './logs.mjs';
+import { LOG_BYTES, LOG_PATH } from './logs.mjs';
+
+const identity = info => [info.dev, info.ino, info.birthtimeMs].join(':');
+const version = info => [info.size, info.mtimeMs, info.ctimeMs].join(':');
 
 // Only this invocation's main report directory is eligible. Never inspect
 // downloaded plan artifacts, arbitrary *.log files or pre-existing logs.
 export class LogWatcher {
-  constructor({ directory, emit, secrets, ready, onWarning }) {
-    Object.assign(this, { directory, emit, secrets, ready, onWarning });
+  constructor({ directory, emit, ready, onWarning }) {
+    Object.assign(this, { directory, emit, ready, onWarning });
     this.next = 0;
     this.states = new Map();
-    this.remaining = 16 * 1024 * 1024;
   }
 
   async initialize() {
-    this.root = await realpath(this.directory);
-    this.logs = join(this.root, 'logs');
+    this.logs = join(await realpath(this.directory), 'logs');
     try {
       const info = await lstat(this.logs);
       if (!info.isDirectory()) return;
@@ -26,64 +27,82 @@ export class LogWatcher {
     }
   }
 
-  observe({ kind, drvPath, activityType }) {
-    if (!this.old || !LOG_PATH.test(drvPath)) return;
-    if (!(kind === 'failure' || kind === 'phase' || (kind.startsWith('activity_') && activityType === 'build'))) return;
+  observe({ kind, drvPath, activityType, labels }) {
+    if (!this.old || typeof drvPath !== 'string' || !LOG_PATH.test(drvPath)) return;
+    // ReportWatcher prefixes sources with their directory index. Other
+    // directories may contain downloaded plans or previous worker reports.
+    if (/^[1-9]\d*:/.test(labels?.sourceStream)) return;
+    const build = activityType === 'build' && ['activity_start', 'activity_stop', 'activity_snapshot'].includes(kind);
+    if (!(kind === 'failure' || kind === 'phase' || build)) return;
     const file = drvPath.slice('/nix/store/'.length) + '.log';
     if (this.old.has(file) || this.states.has(file)) return;
-    if (this.states.size === 256) this.states.delete(this.states.keys().next().value);
-    this.states.set(file, { drvPath });
+    this.states.set(file, { drvPath, offset: 0 });
   }
 
-  async poll(final) {
+  async poll(final = false) {
     if (!this.old || !this.states.size || (!final && Date.now() < this.next) || !await this.ready(final)) return;
-    this.next = Date.now() + 2000;
-    // Reserve a final snapshot even if verbose builds exhausted the live budget.
-    if (final) this.remaining += 8 * 1024 * 1024;
     try {
       if (await realpath(this.logs) !== this.logs) return;
+      // Rotate through the queue so one busy build cannot starve the rest.
+      // Limit work per live pass only. The final pass drains every file.
+      let files = Math.min(this.states.size, final ? Infinity : 128);
+      let chunks = final ? Infinity : 16;
       for (const [file, state] of this.states) {
-        if (this.remaining < LOG_BYTES) break;
-        try { await this.snapshot(join(this.logs, file), state, final); }
-        catch (error) { if (error.code !== 'ENOENT') this.onWarning('A derivation log could not be read.'); }
+        if (!files || !chunks) break;
+        files--;
+        try {
+          const count = await this.stream(join(this.logs, file), state, chunks);
+          if (count === false) return false;
+          chunks -= count;
+        } catch (error) {
+          if (error.code !== 'ENOENT') this.onWarning('A derivation log could not be read.');
+        }
+        this.states.delete(file);
+        this.states.set(file, state);
       }
+      if (!final && chunks && this.states.size <= 128) this.next = Date.now() + 1000;
     } catch (error) {
       if (error.code !== 'ENOENT') this.onWarning('Derivation logs are unavailable.');
     }
   }
 
-  async snapshot(path, state, final) {
+  async stream(path, state, budget) {
     const info = await lstat(path);
-    if (!info.isFile() || info.nlink !== 1 || !info.size) return;
-    const version = [info.ino, info.size, info.mtimeMs].join(':');
-    if (version === state.version && !(final && state.partial)) return;
+    if (!info.isFile() || info.nlink !== 1 || (!info.size && !state.offset)) return 0;
+    if (state.id === identity(info) && state.version === version(info) && state.offset === info.size) return 0;
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    let bytes;
     try {
       const check = await handle.stat();
-      if (check.ino !== info.ino || check.dev !== info.dev || !check.isFile() || check.nlink !== 1
-        || await realpath(path) !== path) return;
-      const length = Math.min(LOG_BYTES, info.size);
-      bytes = Buffer.alloc(length);
-      if ((await handle.read(bytes, 0, length, info.size - length)).bytesRead !== length) return;
+      const id = identity(check), stamp = version(check);
+      if (id !== identity(info) || !check.isFile() || check.nlink !== 1 || await realpath(path) !== path) return 0;
+      let offset = state.id === id && check.size >= state.offset ? state.offset : 0;
+      // Truncate-and-regrow can leave the inode unchanged and exceed the
+      // previous offset between polls. Check at most 64 bytes at the seam.
+      if (offset && state.version !== stamp) {
+        const sample = Buffer.alloc(state.boundary.length);
+        const { bytesRead } = await handle.read(sample, 0, sample.length, offset - sample.length);
+        if (bytesRead !== sample.length || !sample.equals(state.boundary)) offset = 0;
+      }
+      let count = 0;
+      // Offset zero starts a new version. An empty reset clears an earlier
+      // nonempty log even if the builder never writes another byte.
+      while (count < budget && (offset < check.size || (!check.size && state.offset))) {
+        const buffer = Buffer.alloc(Math.min(LOG_BYTES, check.size - offset));
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+        if (!bytesRead && buffer.length) break;
+        const logChunk = buffer.subarray(0, bytesRead);
+        const accepted = await this.emit({ kind: 'log_chunk', drvPath: state.drvPath,
+          logOffset: offset, logChunk, occurredAtMs: Date.now() });
+        if (accepted === false) return false;
+        const boundary = offset && bytesRead < 64
+          ? Buffer.concat([state.boundary.subarray(bytesRead - 64), logChunk])
+          : Buffer.from(logChunk.subarray(-64));
+        offset += bytesRead;
+        count++;
+        Object.assign(state, { id, version: stamp, offset, boundary });
+      }
+      if (offset === check.size) state.version = stamp;
+      return count;
     } finally { await handle.close(); }
-    const truncated = info.size > LOG_BYTES;
-    if (truncated) {
-      const first = bytes.indexOf(10);
-      if (first < 0) return;
-      bytes = bytes.subarray(first + 1);
-    }
-    // Do not publish an incomplete line: a write can split a token, its
-    // redaction prefix or even a single UTF-8 character between polls.
-    state.partial = bytes.at(-1) !== 10;
-    if (!final && state.partial) bytes = bytes.subarray(0, bytes.lastIndexOf(10) + 1);
-    state.version = version;
-    if (!bytes.length) return;
-    const logTail = redactLog(bytes.toString('utf8'), this.secrets);
-    const size = Buffer.byteLength(logTail);
-    if (!size || size > LOG_BYTES || logTail === state.last) return;
-    this.remaining -= size;
-    state.last = logTail;
-    await this.emit({ kind: 'log_tail', occurredAtMs: Date.now(), drvPath: state.drvPath, logTail, logTruncated: truncated });
   }
 }

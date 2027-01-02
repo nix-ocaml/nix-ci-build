@@ -274,7 +274,7 @@ export class Packages {
     // late evidence even when multiple commits share the same millisecond.
     this.generation = store.db.prepare(`SELECT
       (SELECT max(rowid) FROM invocations WHERE run_key = ?) AS invocation,
-      (SELECT max((SELECT max(id) FROM events WHERE invocation_id = i.id))
+      (SELECT max((SELECT max(id) FROM events WHERE invocation_id = i.id AND json_extract(event, '$.kind') <> 'log_chunk'))
         FROM invocations i WHERE i.run_key = ?) AS event,
       (SELECT max(rowid) FROM artifact_reports WHERE run_key = ?) AS artifact`);
   }

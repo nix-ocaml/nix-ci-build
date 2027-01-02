@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { LogWatcher } from './log-watch.mjs';
-import { allowLogs, secretValues } from './logs.mjs';
+import { allowLogs } from './logs.mjs';
 import { githubIdentity, oidcTokenSource, parseMatrix, readGitHubEvent, tokenClaims } from './github.mjs';
 import { ReportWatcher, sharedPlanId } from './normalize.mjs';
 import { DurableSpool, GrpcTransport, ReliableUploader } from './uploader.mjs';
@@ -126,7 +126,11 @@ export async function runWrapped({ command, args = [], cwd = process.cwd(), env 
   const emit = async event => {
     if (!spool) return;
     try { await spool.append(event); uploader?.notify(); }
-    catch { telemetryError = true; warn('Live reporting could not persist an event; inspect the retained local report.'); }
+    catch {
+      telemetryError = true;
+      warn('Live reporting could not persist an event; inspect the retained local report.');
+      return false;
+    }
   };
   if (endpoint) {
     try {
@@ -156,7 +160,7 @@ export async function runWrapped({ command, args = [], cwd = process.cwd(), env 
           } };
         },
         onRegistered: response => {
-          registered.resolve(response.acceptsLogs === true);
+          registered.resolve(response.acceptsLogChunks === true);
           if (!displayedUrl && response.reportUrl) {
             const url = new URL(response.reportUrl);
             if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
@@ -170,12 +174,11 @@ export async function runWrapped({ command, args = [], cwd = process.cwd(), env 
       // plan identity and group dependencies from their registration.
       const extraDirectory = argumentValue(args, '--run-plan') || argumentValue(args, '--aggregate-plan');
       const logs = allowLogs(env, event) ? new LogWatcher({
-        directory, secrets: secretValues(env, commandEnv), emit, onWarning: warn,
+        directory, emit, onWarning: warn,
         ready: async final => {
           if (uploader.registered) return registered.promise;
           if (!final) return false;
-          // A short build may finish before the initial handshake. Never send
-          // log data to a collector that did not explicitly advertise support.
+          // A short build may finish before we learn the protocol version.
           return Promise.race([registered.promise, delay(Math.min(1000, finalFlushMs), false, { ref: false })]);
         },
       }) : null;

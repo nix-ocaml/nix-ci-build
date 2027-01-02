@@ -303,3 +303,57 @@ test('GitHub App user authorization revocation removes all browser sessions and 
   assert.throws(() => app.cachedRepositoryIds(first.session), /Sign in/);
   await assert.rejects(app.repositoryIds(first.session), /Sign in/);
 });
+
+test('only an effective installation grant enables fresh, single-repository Checks tokens', async t => {
+  const { app, data, clock } = fixture(t);
+  const identity = { repositoryId: String(repo.id), repository: repo.full_name, startedAtMs: clock.now };
+  const write = { ...installation, permissions: { checks: 'write' } };
+  const read = { ...installation, permissions: { checks: 'read' } };
+  // A user sign-in alone cannot opt an organization into check publication.
+  data.installations = [write];
+  await login(app);
+  assert.equal(app.canPublishChecks(identity), false);
+  for (const current of [installation, read]) {
+    data.installations = [current];
+    app.handleInstallationEvent('installation', { action: 'created', installation: current, repositories: [repo] });
+    assert.equal(await app.installationToken(identity, { checks: true }), null);
+    assert.equal(await app.installationToken(identity), 'installation-secret');
+  }
+  const tokens = () => data.calls.filter(c => c.body?.permissions?.checks);
+  assert.equal(tokens().length, 0);
+  clock.now += 1000;
+  data.installations = [write];
+  app.handleInstallationEvent('installation', { action: 'new_permissions_accepted', installation: write });
+  // No checks for a run that was already underway at approval.
+  assert.equal(await app.installationToken(identity, { checks: true }), null);
+  assert.equal(tokens().length, 0);
+  const fresh = { ...identity, startedAtMs: clock.now + 1000 };
+  assert.equal(app.canPublishChecks(fresh), true);
+  data.onFetch = ({ body }) => body?.permissions?.checks
+    ? response({ token: 'writer', permissions: { checks: 'write' }, expires_at: new Date(clock.now + 3600000).toISOString() }) : null;
+  assert.equal(await app.installationToken(fresh, { checks: true }), 'writer');
+  assert.equal(await app.installationToken(fresh), 'installation-secret');
+  assert.deepEqual(tokens().map(c => c.body), [{ repository_ids: [101], permissions: { checks: 'write' } }]);
+  // Even a lost downgrade webhook cannot cause a cached token to be reused.
+  data.installations = [read];
+  assert.equal(await app.installationToken(fresh, { checks: true }), null);
+  assert.equal(app.canPublishChecks(fresh), false);
+  assert.equal(tokens().length, 1);
+  assert.equal(await app.installationToken(fresh), 'installation-secret');
+});
+
+test('a repository removed during verification never receives a Checks token', async t => {
+  const { app, data, clock } = fixture(t);
+  const current = { ...installation, permissions: { checks: 'write' } };
+  data.installations = [current];
+  app.handleInstallationEvent('installation', { action: 'created', installation: current, repositories: [repo] });
+  const identity = { repositoryId: String(repo.id), repository: repo.full_name, startedAtMs: clock.now };
+  assert.ok(app.canPublishChecks(identity));
+  data.onFetch = ({ url }) => {
+    if (url.pathname.endsWith('/installation')) app.handleInstallationEvent('installation_repositories',
+      { action: 'removed', installation: current, repositories_removed: [repo] });
+  };
+  assert.equal(await app.installationToken(identity, { checks: true }), null);
+  assert.equal(data.calls.filter(c => c.body?.permissions?.checks).length, 0);
+  assert.equal(app.canPublishChecks(identity), false);
+});

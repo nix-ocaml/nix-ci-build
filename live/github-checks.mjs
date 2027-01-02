@@ -43,7 +43,7 @@ export class ImpactChecks {
   schedule(run, snapshot) {
     if (!eligible(run, snapshot) || this.signal.aborted) return;
     // Avoid posting retrospective checks while discovering historical runs.
-    if (!(snapshot.metadata.startedAtMs >= this.now() - 86400000)) return;
+    if (!(snapshot.metadata.startedAtMs >= this.now() - 86400000) || !this.app.canPublishChecks(snapshot.metadata)) return;
     const { repository, repositoryId, runId, runAttempt, workflow, startedAtMs, headSha, baseSha } = snapshot.metadata;
     const target = { repository, repositoryId, runId, runAttempt, workflow, startedAtMs, headSha, baseSha,
       branch: snapshot.run.baseBranch };
@@ -68,15 +68,18 @@ export class ImpactChecks {
       this.signal.throwIfAborted();
       const head = JSON.parse(row.target);
       const run = this.store.run(row.run_key);
-      let delivered = false;
+      let finished = false;
       try {
-        delivered = run && run.repositoryId === head.repositoryId && run.repository === head.repository
-          && head.startedAtMs >= this.now() - 86400000 && await this.publish(run, head);
+        // Retire pending checks when permission is withdrawn. Re-approval
+        // only covers runs that start under the new grant.
+        const eligible = run && run.repositoryId === head.repositoryId && run.repository === head.repository
+          && head.startedAtMs >= this.now() - 86400000 && this.app.canPublishChecks(head);
+        finished = !eligible || await this.publish(run, head);
       } catch {
-        if (!row.attempts && !this.signal.aborted)
-          this.onWarning(`Could not publish package impact for ${head.repository} run ${head.runId}. Check the App's Checks permission.`);
+        if (!row.attempts && !this.signal.aborted && this.app.canPublishChecks(head))
+          this.onWarning(`Could not publish package impact for ${head.repository} run ${head.runId}.`);
       }
-      const next = delivered || row.attempts >= 8 ? null : this.now() + Math.min(300000, 30000 * 2 ** row.attempts);
+      const next = finished || row.attempts >= 8 ? null : this.now() + Math.min(300000, 30000 * 2 ** row.attempts);
       db.prepare('UPDATE impact_checks SET due = ?, attempts = attempts + 1 WHERE run_key = ?').run(next, row.run_key);
     }
   }
@@ -103,12 +106,12 @@ export class ImpactChecks {
     const sha = head.headSha;
     const path = `/repos/${head.repository}`;
     const id = `nix-ci-build:${head.runId}:${head.runAttempt}`;
-    const token = await app.installationToken(head, { checks: true });
+    const token = await app.installationToken(head, { checks: true, signal });
     if (!token) return;
     // A previous POST may have succeeded even if its response was lost.
     const list = await app.request(`${path}/commits/${sha}/check-runs?app_id=${app.config.appId}&check_name=${encodeURIComponent(name)}&filter=all&per_page=100`, token, { signal });
     if (!list.check_runs.some(check => check.external_id === id && String(check.app?.id) === String(app.config.appId))) {
-      if (list.total_count > list.check_runs.length || !await app.isRepositoryConnected(head)) return;
+      if (list.total_count > list.check_runs.length || !await app.verifyChecks(head, signal)) return;
       const comparison = base.headSha === head.baseSha ? 'PR base' : 'Earlier successful push on the base branch (exact PR base unavailable)';
       const details = app.config.publicUrl + runPath(run.id) + '?view=impact&baseline=' + encodeURIComponent(base.id);
       const summary = `${comparison} · \`${base.headSha.slice(0, 12)}\` → \`${sha.slice(0, 12)}\`\n\n${output.summary}`;

@@ -265,8 +265,8 @@ export class ReportWatcher {
     this.directories = [...new Set(directories.map(directory => resolve(directory)))];
     this.logs = logs;
     this.emit = event => {
-      // Only LogWatcher may produce log_tail, never a structured report.
-      if (event.kind === 'log_tail') return;
+      // Log bytes come exclusively from files observed by LogWatcher.
+      if (event.kind === 'log_chunk') return;
       logs?.observe(event);
       return emit(event);
     };

@@ -100,3 +100,40 @@ test('a repository transfer cannot carry a prior installation’s user grants to
     assert.equal(store.repositoryIds('1').size, 0);
   } finally { db.close(); }
 });
+
+test('Checks approval survives scans and restarts, resets after revocation, and does not predate repository access', t => {
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  let time = 1000;
+  const options = { secret, now: () => time };
+  let store = new ConnectionStore(db, options);
+  const refresh = (checks, repositories = [repository]) => store.replaceInventory([
+    { installation: { ...installation, permissions: { checks } }, repositories },
+  ]);
+  const grant = (startedAtMs, repo = repository) => store.checkGrant({
+    startedAtMs, repository: repo.full_name, repositoryId: String(repo.id),
+  });
+  refresh('read');
+  assert.equal(grant(1000), null);
+  time = 2000;
+  assert.deepEqual(refresh('write'), ['10']);
+  assert.equal(grant(1000), null);
+  assert.equal(grant(2000), '10');
+  store = new ConnectionStore(db, options);
+  time = 3000;
+  assert.deepEqual(refresh('write'), []);
+  assert.equal(grant(2000), '10');
+  const other = { id: 102, full_name: 'our-team/new' };
+  refresh('write', [repository, other]);
+  assert.equal(grant(2000, other), null);
+  assert.equal(grant(3000, other), '10');
+  assert.deepEqual(refresh('read'), ['10']);
+  assert.equal(grant(2000), null);
+  assert.equal(grant(3000, other), null);
+  time = 4000;
+  refresh('write');
+  assert.equal(grant(2000), null);
+  assert.equal(grant(4000), '10');
+  store.invalidateInstallation('10', { status: 'suspended' });
+  assert.equal(grant(4000), null);
+});

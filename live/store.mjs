@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import * as sqlite from 'node:sqlite';
 import { LOG_BYTES, LOG_PATH } from './logs.mjs';
-import { initializeLogs, logReceipt, saveLog } from './log-store.mjs';
+import { initializeLogs, logReceipt, saveLog, trimLogs } from './log-store.mjs';
 import { packEvent, packReports, readTimeline, saveBlocks, saveEvidence } from './evidence.mjs';
 
 const Database = sqlite.Database || sqlite.DatabaseSync;
@@ -169,11 +169,14 @@ export function normalizeEvent(value) {
     occurredAtMs: number(value.occurredAtMs, 'occurredAtMs', { required: true, integer: true }),
     kind: text(value.kind, 'event.kind', 128, true),
   };
-  if (event.kind === 'log_tail') {
+  if (event.kind === 'log_chunk') {
     const drvPath = text(value.drvPath, 'drvPath', 1024, true);
-    if (!LOG_PATH.test(drvPath) || typeof value.logTail !== 'string' || !value.logTail
-      || Buffer.byteLength(value.logTail) > LOG_BYTES) throw new StoreError('Invalid derivation log');
-    return { ...event, drvPath, logTail: value.logTail, logTruncated: value.logTruncated === true };
+    const logOffset = number(value.logOffset ?? 0, 'log offset', { integer: true });
+    const { logChunk } = value;
+    if (!LOG_PATH.test(drvPath) || !Buffer.isBuffer(logChunk) || (!logChunk.length && logOffset !== 0)
+      || logChunk.length > LOG_BYTES || !Number.isSafeInteger(logOffset + logChunk.length))
+      throw new StoreError('Invalid derivation log');
+    return { ...event, drvPath, logOffset, logChunk };
   }
   for (const field of ['entityId', 'parentId', 'name', 'status', 'drvPath', 'phase', 'message', 'outputPath', 'activityType', 'result']) {
     const result = text(value[field], field, field === 'message' ? 2048 : 1024);
@@ -236,8 +239,7 @@ function mergeGithub(previous, incoming) {
 }
 
 export class EventStore {
-  constructor(path, { now = () => Date.now(), logs = false } = {}) {
-    this.logs = logs === true;
+  constructor(path, { now = () => Date.now() } = {}) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new Database(path, { timeout: 5000 });
     this.now = now;
@@ -295,7 +297,7 @@ export class EventStore {
         run_key TEXT REFERENCES runs(run_key), received_at INTEGER NOT NULL
       ) STRICT;
     `);
-    initializeLogs(this.db, now());
+    initializeLogs(this.db);
     // Existing collectors only had invocations. Backfill without changing
     // immutable registrations or event sequence numbers.
     this.transaction(() => {
@@ -347,7 +349,14 @@ export class EventStore {
     const streamId = text(input?.streamId, 'streamId', 256, true);
     if (!Array.isArray(input.events) || input.events.length > 512) throw new StoreError('Batch must contain at most 512 events');
     const events = input.events.map(normalizeEvent);
-    if (Buffer.byteLength(JSON.stringify(events)) > MAX_BATCH_BYTES) throw new StoreError('Batch exceeds 4 MiB');
+    // JSON encoding a binary log produces an array of decimal byte values.
+    // Count the payload once, in its native representation.
+    let bytes = 2;
+    for (const event of events) {
+      bytes += 1 + Buffer.byteLength(JSON.stringify(event.logChunk ? { ...event, logChunk: undefined } : event))
+        + (event.logChunk?.length || 0);
+      if (bytes > MAX_BATCH_BYTES) throw new StoreError('Batch exceeds 4 MiB');
+    }
     return this.transaction(() => {
       const invocation = this.invocation(invocationId);
       if (!invocation) throw new StoreError('Register invocation before publishing', 'NOT_FOUND');
@@ -360,23 +369,25 @@ export class EventStore {
       const insert = this.db.prepare('INSERT INTO events (invocation_id, stream_id, sequence, received_at, event) VALUES (?, ?, ?, ?, ?)');
       const blocks = new Map();
       for (const event of events) {
-        const log = event.kind === 'log_tail';
+        const log = event.kind === 'log_chunk';
         const json = encode(log ? logReceipt(event) : packEvent(event, blocks));
         if (event.sequence <= lastSequence) {
           const previous = this.db.prepare('SELECT event FROM events WHERE invocation_id = ? AND stream_id = ? AND sequence = ?').get(invocationId, streamId, event.sequence);
           // A retry can arrive while a legacy inline dictionary is being migrated.
-          if (!previous || (previous.event !== json && previous.event !== encode(event)))
+          if (!previous || (previous.event !== json && (log || previous.event !== encode(event))))
             throw new StoreError('Conflicting duplicate event', 'ALREADY_EXISTS', { lastSequence: committedThrough });
           continue;
         }
         if (event.sequence !== lastSequence + 1) throw new StoreError(`Event sequence gap: expected ${lastSequence + 1}`, 'FAILED_PRECONDITION', { lastSequence: committedThrough, expectedSequence: lastSequence + 1 });
         insert.run(invocationId, streamId, event.sequence, receivedAt, json);
-        if (log && this.logs) saveLog(this.db, invocation, event, receivedAt);
-        if (!log) changed = true;
+        if (log) {
+          if (!saveLog(this.db, invocation, event, receivedAt)) throw new StoreError('Non-contiguous log offset');
+        } else changed = true;
         lastSequence = event.sequence;
         inserted += 1;
       }
       if (inserted) {
+        if (events.some(event => event.kind === 'log_chunk')) trimLogs(this.db);
         saveBlocks(this.db, blocks);
         this.db.prepare('UPDATE streams SET last_sequence = ? WHERE invocation_id = ? AND id = ?').run(lastSequence, invocationId, streamId);
       }
@@ -399,13 +410,14 @@ export class EventStore {
         SELECT e.id FROM invocations i JOIN events e ON e.invocation_id = i.id
           WHERE i.run_key = ? AND (${summaryEvent})
         UNION
-        SELECT (SELECT max(e.id) FROM events e WHERE e.invocation_id = i.id AND json_extract(e.event,'$.kind') <> 'log_tail')
+        SELECT (SELECT max(e.id) FROM events e WHERE e.invocation_id = i.id AND json_extract(e.event,'$.kind') <> 'log_chunk')
           FROM invocations i WHERE i.run_key = ?
       ) ORDER BY id`).all(key, key)
-      : this.db.prepare('SELECT events.* FROM events JOIN invocations ON invocations.id = events.invocation_id WHERE invocations.run_key = ? ORDER BY events.id').all(key);
+      : this.db.prepare(`SELECT events.* FROM events JOIN invocations ON invocations.id = events.invocation_id
+          WHERE invocations.run_key = ? AND json_extract(events.event, '$.kind') <> 'log_chunk'
+          ORDER BY events.id`).all(key);
     return rows
-      .map(row => ({ invocationId: row.invocation_id, streamId: row.stream_id, receivedAtMs: row.received_at, ...JSON.parse(row.event) }))
-      .filter(event => event.kind !== 'log_tail');
+      .map(row => ({ invocationId: row.invocation_id, streamId: row.stream_id, receivedAtMs: row.received_at, ...JSON.parse(row.event) }));
   }
 
   listRuns() {

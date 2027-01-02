@@ -31,9 +31,13 @@ For reproducible builds, pin the workflow to a commit that includes
 [the reporting integration](https://github.com/nix-ocaml/nix-ci-build-action/pull/2).
 For progress **inside** a job, set the repository variable
 `NIX_CI_LIVE_ENDPOINT` to the trusted collector's HTTPS gRPC origin. Give
-the caller `id-token: write` alongside `contents: read`. Optionally set
-`NIX_CI_LIVE_URL` to the dashboard origin to add a link to the run.
-The action bundles the reporter. The same workflow works offline.
+the caller `id-token: write` alongside `contents: read`. The bundled reporter
+gets the dashboard link when it registers and adds it to the job summary.
+Leave the endpoint unset to use artifacts alone.
+
+**Live reporting automatically streams [unredacted derivation logs](#derivation-logs)
+for trusted builds.** Keep secrets out of build output. Everyone with access
+to the run on the dashboard can read and download these logs.
 
 The Pipeline tab aligns GitHub's runner queue and steps with Nix phases and
 package activity underneath. Drag across a row to zoom, double-click to reset,
@@ -44,6 +48,8 @@ and imported by that consumer. Neither count estimates builds avoided.
 
 The [demo](../.github/workflows/shared-plan-demo.yml) exercises the reporter
 CLI directly. Its manual dispatch accepts `live-endpoint` and `report-url`.
+The standalone reporter's `--report-url` option overrides the browser origin,
+for example when tunneling to a local collector.
 
 ## Investigate a run
 
@@ -87,11 +93,11 @@ CLI directly. Its manual dispatch accepts `live-endpoint` and `report-url`.
 - **Diagnostics** links failed jobs to observed steps, package failures,
   downstream jobs and runner logs. Failures with the same derivation path
   are grouped. Package details show the earliest observed failure since the
-  last known success in the history window and flag gaps in that history. A missing report or stale heartbeat
-  stays separate from a confirmed failure.
+  last known success in the history window and flag gaps in that history.
+  A missing report or stale heartbeat stays separate from a confirmed failure.
 
-The collector indexes a graph when a viewer opens Packages. A compressed
-SQLite cache holds up to 32 MiB of disposable search data shared by identical
+The collector indexes graphs on demand for package views and impact checks.
+A compressed SQLite cache holds up to 32 MiB of search data shared by identical
 graphs. Cold reads can take longer while the collector indexes private object
 storage in the background. Browsers request authorized pages and package
 details through the collector. No public bucket access or workflow changes
@@ -135,7 +141,8 @@ builder invocations alone cannot establish the result of a whole workflow.
 ## Storage and graph access
 
 GitHub Actions retains the original ZIP archives, including the complete build
-logs. The collector imports structured evidence. A fully cached run can still
+logs. The collector imports structured evidence from archives and receives
+derivation logs separately through live reporting. A fully cached run can still
 have a large execution plan because it describes every requested root, its
 inputs, output store paths and attributes, including the ones that need no work.
 
@@ -155,8 +162,11 @@ run. Ordinary dashboard refreshes need no block downloads.
 ### Optional private object storage
 
 The default installation keeps compressed blocks in SQLite. To move them to
-S3 or R2, configure a dedicated private bucket or prefix. Keep it separate
-from public package caches. Only the collector needs these settings.
+S3 or Cloudflare R2, configure a dedicated private bucket or prefix. Keep it
+separate from public package caches. **Graph and log storage share the same
+credentials.** Give the collector read and write access to both `graphs/v1/`
+and `logs/v1/` under the configured prefix. Runners and browsers need no
+bucket credentials.
 
 | Variable | Value |
 | --- | --- |
@@ -165,11 +175,18 @@ from public package caches. Only the collector needs these settings.
 | `NIX_CI_LIVE_GRAPH_ACCESS_KEY_ID` | Dedicated access key with object read and write access under the prefix |
 | `NIX_CI_LIVE_GRAPH_SECRET_ACCESS_KEY` | Secret for that key |
 
-The background uploader writes `graphs/v1/<sha256>.json.zst` conditionally,
-reads it back and verifies the digest before releasing the SQLite copy. On
-failure it keeps the local copy and retries with backoff. Ingestion and run
-summaries work during an object store outage. An unavailable remote block
-returns HTTP 503 on the individual graph request.
+The background uploader uses conditional writes for graph blocks at
+`graphs/v1/<sha256>.json.zst` and log blocks at `logs/v1/<sha256>.zst`.
+It reads each block back and verifies the digest before releasing the
+SQLite copy. Failed uploads retry with backoff. Ingestion and run summaries
+work during an object store outage. An unavailable remote graph block returns
+HTTP 503 on the individual graph request.
+
+The collector limits the SQLite spool to **128 MiB of compressed log data**
+across all runs. Verified remote blocks do not count toward this limit. With
+local storage alone, or if uploads fall behind, the collector can discard
+the beginnings of older logs to free space. The viewer flags incomplete
+logs. There is no per-file size limit or age-based expiration.
 
 Keep the prefix private and retain its objects for the lifetime of the
 database. Restoring a database with offloaded blocks requires the same
@@ -213,11 +230,10 @@ the events to SQLite. Identical resends are safe; conflicting duplicates and
 sequence gaps are rejected. Distinct invocation/stream identities prevent
 parallel workers and retries from sharing a sequence space.
 
-Metadata and plan dictionaries are sent when discovered. Progress travels as
-batched deltas over a persistent gRPC connection with gzip compression. The
-protocol carries normalized metadata and activity by default. Complete logs
-remain in the build's report artifact. The collector skips logs while importing
-archives.
+Metadata and plan dictionaries are sent when discovered. Progress and log
+chunks travel in batches over a persistent gRPC connection with gzip
+compression. Complete logs remain in the build's report artifact. The
+collector skips log files while importing archives.
 
 Reporting runs asynchronously and does not change the builder's exit code.
 Connection failures cause retry/backoff, with a bounded final flush and pending
@@ -226,27 +242,30 @@ not yet written or uploaded; missing heartbeats remain visibly stale, rather
 than being interpreted as success. GitHub reconciliation can establish the
 actual cancellation or job failure separately.
 
-### Optional derivation logs
+### Derivation logs
 
-Only enable this for trusted builds. Set `NIX_CI_LIVE_LOGS=1` on the collector
-and as an Actions repository variable for a workflow with a compatible
-reporter. For the standalone wrapper, set it in the wrapper's environment.
-The two sides negotiate support at registration. On Actions the reporter
-allows pushes, same-repository pull requests, manual and scheduled runs.
+The reporter streams logs automatically for pushes, same-repository pull
+requests, manual dispatches and scheduled runs. It skips fork pull requests.
+A standalone local build also streams logs when connected. The reporter
+waits for the collector to advertise log support at registration. Older
+collectors continue receiving structured events only.
 
-Open **Logs** on a package, a failed derivation or an activity. Search and
-follow the latest output, or compare two available tails from package details.
-The reporter samples newly created, observed derivation logs about every two
-seconds. It sends at most 16 MiB of live snapshots and reserves another 8 MiB
-for final snapshots per invocation. The collector keeps up to 32 KiB per
-derivation and invocation, 256 tails per run and 4096 overall for up to seven
-days. The browser shows the last 1000 lines per side.
+Only newly created logs for observed derivations in the current build's
+report directory qualify. The reporter sends the original bytes incrementally
+in chunks of up to 128 KiB, then drains remaining output when the builder
+exits. **These bytes are unredacted.** Treat the report artifact, pending
+reporter spool, collector database and private object store accordingly.
+The log API checks the viewer's access to the run's repository. In local
+mode anyone who can reach the loopback dashboard can read the logs. Log
+content stays out of ordinary run responses, SSE notifications and GitHub
+checks.
 
-Redaction of common secrets is best effort. Avoid printing secrets. Redacted
-data can also be present in pending reporter spools. The separate log API
-uses the same repository access as the run. Anyone with access to a local
-loopback collector can read its enabled logs. Log text stays out of run
-responses, SSE notifications, graph storage and GitHub checks.
+Open **Logs** in package details or expand **Derivation log** on a failure or
+activity. Follow live output, load earlier pages and filter the loaded lines.
+**Compare logs** compares a bounded window of the current and baseline logs.
+Use **Download log** or **Download baseline** for all retained bytes. If an
+upload was interrupted or the collector's [local spool](#optional-private-object-storage)
+filled up, check the original Actions artifact for missing output.
 
 ## Connect users and teams with a GitHub App
 
@@ -300,19 +319,22 @@ node --env-file=/absolute/path/to/github-app.env live/server.mjs
 | Setup URL | `<NIX_CI_LIVE_PUBLIC_URL>/auth/github/installed` |
 | Webhook URL | `<NIX_CI_LIVE_PUBLIC_URL>/webhooks/github` |
 | Webhook secret | `NIX_CI_LIVE_GITHUB_WEBHOOK_SECRET` |
-| Repository permissions | Actions: read; Metadata: read |
-| Subscribed events | Workflow run; Workflow job |
+| Repository permissions | Actions (read), Metadata (read), Checks (read and write for PR impact checks) |
+| Subscribed events | Workflow run, Workflow job |
 
-For an optional **Nix package impact** check, grant the App
-[Checks write access](https://docs.github.com/en/rest/checks/runs#create-a-check-run)
-and set `NIX_CI_LIVE_IMPACT_CHECKS=1` on the collector. Existing read-only
-installations continue to work with this feature off. The collector acquires
-a separate single-repository token for checks. Only verified same-repository
-PR runs started within the last day qualify. A neutral check reports counts
-and links to the comparison once both plans have stable identities. It
-prefers a successful push at the PR base SHA and labels a fallback to an
-earlier successful push on the base branch. Pending checks retry independently
-of artifact import. No workflow token permission changes are needed.
+Once the installation owner approves
+[Checks (read and write)](https://docs.github.com/en/rest/checks/runs#create-a-check-run)
+and the collector sees the grant, new same-repository PR runs automatically
+qualify for the **Nix package impact** check. Approval never replays historical
+runs. Read-only installations still support the dashboard. No workflow token
+permission changes are needed.
+
+The collector verifies the PR and commit with GitHub and uses a separate
+single-repository token to publish a neutral check for eligible runs started
+within the last day. Once both plans have stable identities, the check reports
+counts and links to the comparison. It prefers a successful push at the PR
+base SHA and labels any fallback to an earlier successful push on the base
+branch. Pending checks retry independently of artifact import.
 
 With a setup URL, leave **Request user authorization (OAuth) during
 installation** disabled; users sign in through the dashboard. Installation and
@@ -339,9 +361,9 @@ Both listeners default to loopback. Forward the public dashboard origin to
 HTTP port 8799 through a TLS reverse proxy, and use a separate HTTP/2 endpoint
 for gRPC port 50051 (or route the protobuf service path to that port).
 The existing ingestion-only ngrok example does not route the browser or webhook
-endpoints. Set `NIX_CI_LIVE_URL` to the dashboard origin and
-`NIX_CI_LIVE_ENDPOINT` to the gRPC origin. Runner uploads still use GitHub OIDC; browser cookies and
-App secrets are never sent to the runner.
+endpoints. Set `NIX_CI_LIVE_ENDPOINT` to the gRPC origin. The collector uses
+`NIX_CI_LIVE_PUBLIC_URL` to build dashboard links. Runner uploads use GitHub
+OIDC. Browser cookies and App secrets are never sent to the runner.
 
 OAuth uses browser-bound, one-use state and PKCE. Session cookies are HttpOnly,
 SameSite=Lax, and Secure on HTTPS. Connections and encrypted OAuth credentials
@@ -404,8 +426,8 @@ The entrypoint grants the unprivileged Node process access to the key and
 volume. Keep the session secret stable across releases.
 
 Sign in and install the App on the selected repositories. For live reporting,
-set `NIX_CI_LIVE_URL` to `https://nix-ci-build-live.fly.dev` and
-`NIX_CI_LIVE_ENDPOINT` to `https://nix-ci-build-live.fly.dev:50051`.
+set `NIX_CI_LIVE_ENDPOINT` to `https://nix-ci-build-live.fly.dev:50051` and
+grant the calling workflow job `id-token: write`.
 
 After verifying the first deployment, enable automatic releases by setting the
 repository variable `FLY_LIVE_DEPLOY` to `true`. Restrict the `fly-live` GitHub

@@ -10,6 +10,24 @@
   font-size: 13px;
 }
 .log-tools,
+.log-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent-11);
+  text-decoration: none;
+  white-space: nowrap;
+  padding: 3px 5px;
+  border-radius: 4px;
+}
+.log-download:hover {
+  background: var(--accent-a3);
+}
+.drv-log > p {
+  margin: 4px 0 8px;
+  color: var(--gray-11);
+  font-size: 12px;
+}
 .log-info {
   display: flex;
   align-items: center;
@@ -42,6 +60,8 @@
   font: 12px/1.55 var(--code-font-family, monospace);
   white-space: pre;
   tab-size: 4;
+  direction: ltr;
+  unicode-bidi: isolate;
   text-align: left;
   overscroll-behavior: contain;
 }
@@ -66,7 +86,7 @@
   color: #929caa;
   text-align: right;
   flex: none;
-  width: 7ch;
+  min-width: 7ch;
   user-select: none;
 }
 .log-line:hover {

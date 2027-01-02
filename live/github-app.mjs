@@ -298,6 +298,7 @@ export class GitHubApp {
     const expiresAtMs = Date.parse(response.expires_at);
     if (typeof response.token !== 'string' || !Number.isFinite(expiresAtMs) || expiresAtMs <= this.now()) throw new GitHubAccessError('GitHub returned an invalid installation token', 502);
     if ((this.installationGeneration.get(installationId) || 0) !== generation) throw new GitHubAccessError('GitHub permissions changed while obtaining access. Please try again.', 503);
+    if (checks && response.permissions?.checks !== 'write') return null;
     this.installationTokens.set(key, { token: response.token, expiresAtMs });
     return response.token;
   }
@@ -319,6 +320,7 @@ export class GitHubApp {
         if (!validRepo(confirmed) || String(confirmed.id) !== id || this.accessGeneration !== generation) return false;
         this.store.upsertInstallation(installation);
         this.store.upsertRepository(installation.id, confirmed);
+        if (this.store.updateCheckGrants(installation)) this.invalidateTokens(String(installation.id));
         return true;
       } catch (error) {
         if ([401, 403, 404, 422].includes(error.githubStatus)) return false;
@@ -329,11 +331,44 @@ export class GitHubApp {
     try { return await task; } finally { this.pendingRepository.delete(pendingKey); }
   }
 
-  async installationToken(identity, { checks = false } = {}) {
+  canPublishChecks(identity) {
+    return Boolean(this.store.checkGrant(identity));
+  }
+
+  // The local grant is only a scheduling hint. Verify the effective permissions
+  // against GitHub before using even a cached token, and again before POST.
+  async verifyChecks(identity, signal) {
+    const id = this.store.checkGrant(identity);
+    if (!id || !validRepository(identity.repository)) return false;
+    const generation = this.installationGeneration.get(id);
+    let installation;
+    try {
+      installation = await this.request(`/repos/${identity.repository}/installation`, this.appJwt(), { signal });
+    } catch (error) {
+      if (error.githubStatus === 404) return false;
+      throw error;
+    }
+    if (generation !== this.installationGeneration.get(id) || this.store.checkGrant(identity) !== id
+      || !validInstallation(installation) || String(installation.id) !== id
+      || String(installation.app_id) !== String(this.config.appId)) return false;
+    if (installation.suspended_at || installation.permissions?.checks !== 'write') {
+      this.store.updateCheckGrants(installation);
+      this.invalidateTokens(id);
+      return false;
+    }
+    return true;
+  }
+
+  async installationToken(identity, { checks = false, signal } = {}) {
+    if (checks) {
+      if (!await this.verifyChecks(identity, signal)) return null;
+      const id = this.store.checkGrant(identity);
+      return id ? this.scopedToken(id, String(identity.repositoryId), true) : null;
+    }
     if (!(await this.isRepositoryConnected(identity))) return null;
     const repository = this.store.repository(identity.repositoryId);
     if (!repository || repository.status !== 'active') return null;
-    return this.scopedToken(repository.installationId, repository.id, checks);
+    return this.scopedToken(repository.installationId, repository.id);
   }
 
   /** Call only after authenticating the webhook body, outside EventStore's
@@ -359,6 +394,7 @@ export class GitHubApp {
         this.store.invalidateInstallation(id, { status: previous?.status !== 'active' ? previous?.status : undefined, transaction: false,
           removedRepositoryIds: (payload.repositories_removed || []).filter(validRepo).map(repository => repository.id) });
         if (!previous || previous.status === 'active') for (const repository of (payload.repositories_added || payload.repositories || []).filter(validRepo)) this.store.upsertRepository(id, repository);
+        this.store.updateCheckGrants(installation);
       }
       return true;
     });
