@@ -173,7 +173,7 @@ export function createGithubReader({ token, tokenProvider, isRepositoryConnected
       if (!budget || deadline.aborted || !await isRepositoryConnected(identity)) return false;
       budget--;
       const records = await withDownloadedReport({ api: API, repository, id, bearer, fetchImpl, signal: deadline },
-        archive => prepareEvidence({ archive, run: identity, jobs: snapshot.jobs, options }, signal));
+        archive => prepareEvidence({ archive, run: identity, jobs: snapshot.jobs, options }, deadline));
       if (signal.aborted || !await isRepositoryConnected(identity)) return false;
       if (dictionary && JSON.parse(records.headers)[0]?.registration.job.planId !== dictionary) return false;
       const result = store.savePreparedArtifact(identity.id, key, records);

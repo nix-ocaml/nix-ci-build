@@ -67,14 +67,24 @@ export function prepareEvidence(workerData, signal) {
       workerData, execArgv: [],
       resourceLimits: { maxOldGenerationSizeMb: 256, maxYoungGenerationSizeMb: 16 },
     });
-    const abort = () => { void worker.terminate(); };
+    // Let the worker stop its native subprocess before ending the thread.
+    // A synchronous parser or legacy compaction still has a hard stop.
+    let hardStop;
+    const abort = () => {
+      if (workerData.path) return void worker.terminate();
+      worker.postMessage('abort');
+      hardStop = setTimeout(() => { void worker.terminate(); }, 1000);
+    };
     signal?.addEventListener('abort', abort, { once: true });
-    let result;
+    let result, failure;
     worker.once('message', value => { result = value; });
-    worker.once('error', reject);
+    worker.once('error', error => { failure = error; });
     worker.once('exit', code => {
+      clearTimeout(hardStop);
       signal?.removeEventListener('abort', abort);
-      if (code || !result) reject(new Error('Evidence processing interrupted'));
+      if (signal?.aborted) reject(signal.reason);
+      else if (failure) reject(failure);
+      else if (code || !result) reject(new Error('Evidence processing interrupted'));
       else resolve(result);
     });
   });

@@ -56,7 +56,13 @@ if (workerData.path) {
   parentPort.postMessage(true);
 } else {
   const { archive, run, jobs, options } = workerData;
-  const { reports, blocks } = await importReport(archive, run, jobs, options);
-  const result = packReports(reports, blocks);
-  parentPort.postMessage(result);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  parentPort.once('message', abort);
+  try {
+    const { reports, blocks } = await importReport(archive, run, jobs, { ...options, signal: controller.signal });
+    parentPort.postMessage(packReports(reports, blocks));
+  } finally {
+    parentPort.off('message', abort);
+  }
 }

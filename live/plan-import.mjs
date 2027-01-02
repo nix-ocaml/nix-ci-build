@@ -9,7 +9,8 @@ const importer = fileURLToPath(new URL('./plan-import/target/release/nix-ci-plan
 
 // The importer only sees a JSON stream. No App credentials, GitHub job
 // identity, database handle or archive-controlled filesystem paths.
-export async function readPlan(stream) {
+export async function readPlan(stream, signal) {
+  signal?.throwIfAborted();
   const child = spawn(importer, [], {
     env: {}, stdio: ['pipe', 'pipe', 'ignore'], timeout: 30_000, killSignal: 'SIGKILL',
   });
@@ -33,12 +34,17 @@ export async function readPlan(stream) {
       }
     }
   }
+  const closed = once(child, 'close');
+  const kill = () => child.kill('SIGKILL');
+  signal?.addEventListener('abort', kill, { once: true });
   try {
-    const [[status]] = await Promise.all([once(child, 'close'), pipeline(stream, child.stdin), consume()]);
+    const [[status]] = await Promise.all([closed, pipeline(stream, child.stdin, { signal }), consume()]);
     if (status !== 0 || !summary) throw new Error('Invalid or incomplete execution plan');
     return { ...summary, chunks, blocks };
   } finally {
-    if (child.exitCode === null) child.kill('SIGKILL');
+    signal?.removeEventListener('abort', kill);
+    if (child.exitCode === null && child.signalCode === null) kill();
+    await closed;
   }
 }
 

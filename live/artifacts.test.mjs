@@ -1,9 +1,12 @@
 import { test } from 'node:test';
+import { stat } from 'node:fs/promises';
+import { PassThrough } from 'node:stream';
+import { readPlan } from './plan-import.mjs';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { zstdDecompressSync } from 'node:zlib';
 import { ZipFile } from 'yazl';
-import { importReport, matchJob, maxArchiveBytes } from './artifacts.mjs';
+import { importReport, matchJob, maxArchiveBytes, withDownloadedReport } from './artifacts.mjs';
 import { normalizeGithub, startGithubReconciler } from './github-reconcile.mjs';
 import { normalizeManifest, sharedPlanId } from './normalize.mjs';
 import { packReports } from './evidence.mjs';
@@ -358,4 +361,24 @@ test('a malformed plan never commits a partial batch or falls back to another pa
     const zip = await archive({ 'plan/execution-plan.json': data });
     await assert.rejects(importReport(zip, gh.metadata, gh.jobs));
   }
+});
+
+test('cancelling an incomplete manifest stops the importer and discards the private download', async () => {
+  const controller = new AbortController();
+  let path;
+  const fetchImpl = async url => url === 'https://storage.example/zip'
+    ? new Response('fixture')
+    : new Response(null, { status: 302, headers: { location: 'https://storage.example/zip' } });
+  const options = { id: 7, api: 'https://api.example', repository: 'org/repo', bearer: 'token',
+    signal: controller.signal, fetchImpl };
+  await assert.rejects(withDownloadedReport(options, async archive => {
+    path = archive;
+    assert.equal((await stat(path)).mode & 0o077, 0);
+    const input = new PassThrough();
+    const reading = readPlan(input, controller.signal);
+    input.write('{"version":1,"graph":{');
+    controller.abort();
+    return reading;
+  }), { name: 'AbortError' });
+  await assert.rejects(stat(path), { code: 'ENOENT' });
 });

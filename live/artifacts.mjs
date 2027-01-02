@@ -62,13 +62,13 @@ export async function withDownloadedReport({ api, repository, id, bearer, signal
 // A combined archive repeats the planner's manifest. Reuse only a verified
 // plan from this run and only after reading and hashing the entire member.
 // A different or older archive can always be decoded independently.
-async function manifest(open, previous, remember) {
+async function manifest(open, previous, remember, signal) {
   if (previous?.planDigest) {
     const hash = createHash('sha256');
     for await (const chunk of await open()) hash.update(chunk);
     if (hash.digest('hex') === previous.planDigest) return { previous };
   }
-  if (!remember) return readPlan(await open());
+  if (!remember) return readPlan(await open(), signal);
   const hash = createHash('sha256');
   async function* capture() {
     for await (const chunk of await open()) {
@@ -76,11 +76,11 @@ async function manifest(open, previous, remember) {
       yield chunk;
     }
   }
-  const plan = await readPlan(capture());
+  const plan = await readPlan(capture(), signal);
   return { ...plan, digest: hash.digest('hex') };
 }
 
-async function files(archive, kind, previous) {
+async function files(archive, kind, previous, signal) {
   const prefix = kind === 'plan' ? 'plan/' : kind === 'worker' ? 'reports/' : '';
   if (Buffer.isBuffer(archive) && archive.length > maxArchiveBytes) throw new Error('Report exceeds size limit');
   const { default: yauzl } = await import('yauzl');
@@ -93,6 +93,7 @@ async function files(archive, kind, previous) {
   try {
     if (zip.entryCount > 100000) throw new Error('Too many files');
     for await (const entry of zip.eachEntry()) {
+      signal?.throwIfAborted();
       const name = prefix + entry.fileName;
       if (!planFile.test(name) && !workerFile.test(name)) continue;
       if (result.has(name)) throw new Error('Duplicate report file');
@@ -100,7 +101,7 @@ async function files(archive, kind, previous) {
       // yauzl validates the actual uncompressed size against the entry.
       const open = async () => limited(await zip.openReadStreamPromise(entry), entry.uncompressedSize);
       const value = name === 'plan/execution-plan.json'
-        ? await manifest(open, previous, kind === 'plan')
+        ? await manifest(open, previous, kind === 'plan', signal)
         : Buffer.concat(await Array.fromAsync(await open())).toString('utf8');
       remaining -= entry.uncompressedSize;
       result.set(name, value);
@@ -126,11 +127,11 @@ export function workerName(group) {
 
 // Read a plan, worker, or combined artifact in the context of the authenticated API response.
 // Registrations, job URLs and conclusions are never taken from archive metadata.
-export async function importReport(archive, run, jobs, { kind = 'report', planner, groupId, previous } = {}) {
+export async function importReport(archive, run, jobs, { kind = 'report', planner, groupId, previous, signal } = {}) {
   // A matching payload alone does not authorize reusing evidence from
   // another repository, workflow run or rerun.
   if (previous && runKey(previous.registration.run) !== runKey(run)) previous = undefined;
-  const entries = await files(archive, kind, previous);
+  const entries = await files(archive, kind, previous, signal);
   const json = (path) => {
     const text = entries.get(path);
     if (text === undefined) return null;
