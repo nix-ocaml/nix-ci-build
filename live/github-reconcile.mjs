@@ -1,4 +1,4 @@
-import { downloadReport, maxArchiveBytes } from './artifacts.mjs';
+import { withDownloadedReport, maxArchiveBytes } from './artifacts.mjs';
 import { prepareEvidence } from './evidence.mjs';
 import { normalizeRun, runKey } from './store.mjs';
 
@@ -172,9 +172,8 @@ export function createGithubReader({ token, tokenProvider, isRepositoryConnected
       if (store.hasArtifact(identity.id, key)) return true;
       if (!budget || deadline.aborted || !await isRepositoryConnected(identity)) return false;
       budget--;
-      const buffer = await downloadReport({ api: API, repository, id, bearer, fetchImpl,
-        signal: deadline });
-      const records = await prepareEvidence({ buffer, run: identity, jobs: snapshot.jobs, options }, signal);
+      const records = await withDownloadedReport({ api: API, repository, id, bearer, fetchImpl, signal: deadline },
+        archive => prepareEvidence({ archive, run: identity, jobs: snapshot.jobs, options }, deadline));
       if (signal.aborted || !await isRepositoryConnected(identity)) return false;
       if (dictionary && JSON.parse(records.headers)[0]?.registration.job.planId !== dictionary) return false;
       const result = store.savePreparedArtifact(identity.id, key, records);
@@ -190,9 +189,13 @@ export function createGithubReader({ token, tokenProvider, isRepositoryConnected
             && await save(set.report, { kind: 'dictionary' })) return true;
         continue;
       }
-      if (set.report && await save(set.report)) {
-        combined++;
-        continue;
+      if (set.report) {
+        const previous = set.plan && !store.hasArtifact(identity.id, set.report)
+          ? store.artifactReports(identity.id, set.plan)[0] : undefined;
+        if (await save(set.report, { previous })) {
+          combined++;
+          continue;
+        }
       }
       if (!set.plan || !await save(set.plan, { kind: 'plan' }) || !set.workers.length) continue;
       const [planner] = store.artifactHeaders(identity.id, set.plan);

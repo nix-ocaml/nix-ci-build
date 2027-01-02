@@ -1,0 +1,17 @@
+[package]
+name = "nix-ci-plan-import"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "BSD-3-Clause"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+md-5 = "0.10"
+ryu-js = "1"
+serde = "1"
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+zstd = { version = "0.13", default-features = false }

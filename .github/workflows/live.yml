@@ -38,6 +38,11 @@ jobs:
         working-directory: live
       - run: npm run build
         working-directory: live
+      - name: Check the plan importer
+        working-directory: live/plan-import
+        run: |
+          cargo fmt --check
+          cargo test --locked --release
       - run: npx playwright install --with-deps chromium
         working-directory: live
       - run: npm test

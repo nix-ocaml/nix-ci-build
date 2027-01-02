@@ -1,11 +1,19 @@
 // Read on stdin from the runtime image's working directory, with no network.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { get } from 'node:http';
 import { randomBytes } from 'node:crypto';
+import { sharedPlanId } from './normalize.mjs';
 import { collectorConfigFromEnv, startCollector } from './server.mjs';
 import { grpc, ReportingClient } from './protocol.mjs';
 
 assert.notEqual(process.getuid(), 0);
+const manifest = { version: 1, plan: { groups: [] }, graph: {} };
+const evidence = execFileSync('./plan-import/target/release/nix-ci-plan-import', {
+  input: JSON.stringify(manifest), encoding: 'utf8', timeout: 5000,
+});
+assert.equal(JSON.parse(evidence.trim().split('\n').at(-1)).planId, sharedPlanId(manifest));
+
 const config = collectorConfigFromEnv({
   ...process.env,
   NIX_CI_LIVE_GITHUB_APP_ID: '1',

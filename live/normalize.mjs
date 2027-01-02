@@ -80,10 +80,9 @@ function derivation(node, drvPath = node.drvPath, attributes = node.attrs, ident
   });
 }
 
-export function normalizeManifest(manifest, { source = 'execution-plan.json', now = Date.now(), planId } = {}) {
-  if (!manifest?.plan?.groups || !manifest.graph) return [];
-  planId ??= sharedPlanId(manifest);
-  const groups = new Map(manifest.plan.groups.map(group => [group.id, group]));
+export function matrixEvents(planGroups, runners, base) {
+  const planId = base.entityId;
+  const groups = new Map(planGroups.map(group => [group.id, group]));
   const stages = new Map();
   const stage = (id, seen = new Set()) => {
     if (stages.has(id)) return stages.get(id);
@@ -93,6 +92,20 @@ export function normalizeManifest(manifest, { source = 'execution-plan.json', no
     stages.set(id, result);
     return result;
   };
+  const matrixJobs = planGroups.map(group => ({
+    id: text(group.id), name: strings(group.consumers).join(' / ') || text(group.id),
+    kind: text(group.kind), system: text(group.system), dependencies: strings(group.needs),
+    consumers: strings(group.consumers), stage: stage(group.id),
+    runner: typeof group.runner === 'string' ? group.runner : typeof runners?.[group.system] === 'string' ? runners[group.system] : '',
+    roots: (group.roots || []).map(root => text(root.drvPath)).filter(Boolean), planId,
+    matrix: { group: text(group.id), system: text(group.system) },
+  }));
+  return chunks(matrixJobs).map(matrixJobs => ({ ...base, kind: 'matrix_plan', matrixJobs }));
+}
+
+export function normalizeManifest(manifest, { source = 'execution-plan.json', now = Date.now(), planId } = {}) {
+  if (!manifest?.plan?.groups || !manifest.graph) return [];
+  planId ??= sharedPlanId(manifest);
   const attributes = new Map(), identities = new Map();
   const requests = new Map((manifest.plan.requests || []).map(request =>
     [request.id, new Map((request.roots || []).map(root => [root.drvPath, root.outputs]))]));
@@ -109,14 +122,6 @@ export function normalizeManifest(manifest, { source = 'execution-plan.json', no
     const outputs = requests.get(set)?.get(drvPath);
     identities.get(drvPath).push({ set, attr, ...compact({ outputs: outputs && strings(outputs) }) });
   }
-  const matrixJobs = manifest.plan.groups.map(group => ({
-    id: text(group.id), name: strings(group.consumers).join(' / ') || text(group.id),
-    kind: text(group.kind), system: text(group.system), dependencies: strings(group.needs),
-    consumers: strings(group.consumers), stage: stage(group.id),
-    runner: typeof group.runner === 'string' ? group.runner : typeof manifest.runners?.[group.system] === 'string' ? manifest.runners[group.system] : '',
-    roots: (group.roots || []).map(root => text(root.drvPath)).filter(Boolean), planId,
-    matrix: { group: text(group.id), system: text(group.system) },
-  }));
   const definitions = Object.entries(manifest.graph).map(([path, node]) => derivation(node, path, attributes.get(path), identities.get(path)));
   const cached = new Set(manifest.cachedPaths || []);
   const roots = new Map();
@@ -146,7 +151,7 @@ export function normalizeManifest(manifest, { source = 'execution-plan.json', no
   }
   return [
     ...(roots.size ? [{ ...base, kind: 'plan_summary', current: hits, total: roots.size }] : []),
-    ...chunks(matrixJobs).map(matrixJobs => ({ ...base, kind: 'matrix_plan', matrixJobs })),
+    ...matrixEvents(manifest.plan.groups, manifest.runners, base),
     ...chunks(definitions).map(planEvent),
   ];
 }

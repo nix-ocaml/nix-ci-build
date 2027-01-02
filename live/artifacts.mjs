@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import { normalizeEvent, normalizeManifest, normalizeSnapshot, sharedPlanId } from './normalize.mjs';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { normalizeEvent, normalizeSnapshot } from './normalize.mjs';
+import { planEvents, readPlan } from './plan-import.mjs';
 import { normalizeEvent as validateEvent, normalizeRegistration, runKey } from './store.mjs';
 
 // Only read the builder's structured evidence. Never unpack a repository's
@@ -11,18 +17,18 @@ const workerFile =
 const planFile = /^plan\/(planning|execution-plan|workflow-job|bootstrap)\.json$/;
 const ms = (value) => (Number.isFinite(value) && value > 0 ? Math.round(value * 1000) : undefined);
 
-async function bytes(stream, limit) {
-  const chunks = [];
+async function* limited(stream, limit) {
   let size = 0;
   for await (const chunk of stream) {
     size += chunk.length;
     if (size > limit) throw new Error('Report exceeds size limit');
-    chunks.push(chunk);
+    yield chunk;
   }
-  return Buffer.concat(chunks, size);
 }
 
-export async function downloadReport({ api, repository, id, bearer, signal, fetchImpl }) {
+// ZIP central directories require seeking. Keep a private, short-lived copy
+// of the compressed archive instead of buffering and cloning it into a worker.
+export async function withDownloadedReport({ api, repository, id, bearer, signal, fetchImpl }, consume) {
   if (!/^[1-9]\d*$/.test(String(id))) throw new Error('Invalid artifact ID');
   const options = {
     signal,
@@ -39,27 +45,66 @@ export async function downloadReport({ api, repository, id, bearer, signal, fetc
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid download redirect');
   // Only GitHub's API receives the installation token.
   const response = await fetchImpl(url.href, { redirect: 'error', signal });
-  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > maxArchiveBytes)
+  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > maxArchiveBytes) {
+    await response.body?.cancel();
     throw new Error('Archive download failed');
-  return bytes(response.body, maxArchiveBytes);
+  }
+  const directory = await mkdtemp(join(tmpdir(), 'nix-ci-evidence-'));
+  try {
+    const archive = join(directory, 'report.zip');
+    await pipeline(limited(response.body, maxArchiveBytes), createWriteStream(archive, { flags: 'wx', mode: 0o600 }), { signal });
+    return await consume(archive);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
-async function files(buffer, prefix) {
-  if (buffer.length > maxArchiveBytes) throw new Error('Report exceeds size limit');
+// A combined archive repeats the planner's manifest. Reuse only a verified
+// plan from this run and only after reading and hashing the entire member.
+// A different or older archive can always be decoded independently.
+async function manifest(open, previous, remember, signal) {
+  if (previous?.planDigest) {
+    const hash = createHash('sha256');
+    for await (const chunk of await open()) hash.update(chunk);
+    if (hash.digest('hex') === previous.planDigest) return { previous };
+  }
+  if (!remember) return readPlan(await open(), signal);
+  const hash = createHash('sha256');
+  async function* capture() {
+    for await (const chunk of await open()) {
+      hash.update(chunk);
+      yield chunk;
+    }
+  }
+  const plan = await readPlan(capture(), signal);
+  return { ...plan, digest: hash.digest('hex') };
+}
+
+async function files(archive, kind, previous, signal) {
+  const prefix = kind === 'plan' ? 'plan/' : kind === 'worker' ? 'reports/' : '';
+  if (Buffer.isBuffer(archive) && archive.length > maxArchiveBytes) throw new Error('Report exceeds size limit');
   const { default: yauzl } = await import('yauzl');
-  const zip = await yauzl.fromBufferPromise(buffer, { strictFileNames: true });
+  const options = { strictFileNames: true };
+  const zip = Buffer.isBuffer(archive)
+    ? await yauzl.fromBufferPromise(archive, options)
+    : await yauzl.openPromise(archive, options);
   const result = new Map();
   let remaining = maxEvidenceBytes;
   try {
     if (zip.entryCount > 100000) throw new Error('Too many files');
     for await (const entry of zip.eachEntry()) {
+      signal?.throwIfAborted();
       const name = prefix + entry.fileName;
       if (!planFile.test(name) && !workerFile.test(name)) continue;
       if (result.has(name)) throw new Error('Duplicate report file');
       if (entry.uncompressedSize > remaining) throw new Error('Report exceeds size limit');
-      const data = await bytes(await zip.openReadStreamPromise(entry), remaining);
-      remaining -= data.length;
-      result.set(name, data.toString('utf8'));
+      // yauzl validates the actual uncompressed size against the entry.
+      const open = async () => limited(await zip.openReadStreamPromise(entry), entry.uncompressedSize);
+      const value = name === 'plan/execution-plan.json'
+        ? await manifest(open, previous, kind === 'plan', signal)
+        : Buffer.concat(await Array.fromAsync(await open())).toString('utf8');
+      remaining -= entry.uncompressedSize;
+      result.set(name, value);
     }
   } finally {
     zip.close();
@@ -82,30 +127,29 @@ export function workerName(group) {
 
 // Read a plan, worker, or combined artifact in the context of the authenticated API response.
 // Registrations, job URLs and conclusions are never taken from archive metadata.
-export async function importReport(buffer, run, jobs, { kind = 'report', planner, groupId } = {}) {
-  const entries = await files(buffer, kind === 'plan' ? 'plan/' : kind === 'worker' ? 'reports/' : '');
+export async function importReport(archive, run, jobs, { kind = 'report', planner, groupId, previous, signal } = {}) {
+  // A matching payload alone does not authorize reusing evidence from
+  // another repository, workflow run or rerun.
+  if (previous && runKey(previous.registration.run) !== runKey(run)) previous = undefined;
+  const entries = await files(archive, kind, previous, signal);
   const json = (path) => {
     const text = entries.get(path);
     if (text === undefined) return null;
     entries.delete(path);
     return JSON.parse(text);
   };
-  const manifest = json('plan/execution-plan.json');
+  const plan = entries.get('plan/execution-plan.json');
   const planning = json('plan/planning.json');
-  if (
-    kind === 'worker'
-      ? !planner
-      : manifest?.version !== 1 || !Array.isArray(manifest.plan?.groups) || !planning || !manifest.graph
-  )
-    throw new Error('Missing plan');
-  const planId = planner?.registration.job.planId || sharedPlanId(manifest);
+  if (kind === 'worker' ? !planner : !plan || !planning) throw new Error('Missing plan');
+  const existing = planner || plan?.previous;
+  const planId = existing?.registration.job.planId || plan.planId;
   const sameRun = (value) =>
     typeof value === 'string' && value.toLowerCase() === `github:${run.repository.toLowerCase()}:${run.runId}`;
   const bootstrap = json('plan/bootstrap.json');
   if (bootstrap?.runId && !sameRun(bootstrap.runId)) throw new Error('Wrong run');
-  const definitions = planner
-    ? planner.events.flatMap((event) => event.matrixJobs || []).map((job) => ({ ...job, needs: job.dependencies }))
-    : manifest.plan.groups;
+  const definitions = existing
+    ? existing.events.flatMap((event) => event.matrixJobs || []).map((job) => ({ ...job, needs: job.dependencies }))
+    : plan.groups;
   const groups = new Map(definitions.map((group) => [group.id, group]));
   if (groups.size !== definitions.length || groups.size > 1024) throw new Error('Invalid plan groups');
   const reports = [];
@@ -153,7 +197,13 @@ export async function importReport(buffer, run, jobs, { kind = 'report', planner
       { kind: 'invocation_start', occurredAtMs: startedAtMs },
       ...items,
       { kind: 'invocation_finish', occurredAtMs: finishedAtMs, terminal: true, status: report.status },
-    ].map((event, i) => validateEvent({ ...event, sequence: i + 1 }));
+    ].map((event, i) => {
+      const record = validateEvent({ ...event, sequence: i + 1 });
+      // References are created by the importer. A worker report cannot
+      // supply a digest to read arbitrary graph blocks.
+      if (!group && event.derivationBlock) record.derivationBlock = event.derivationBlock;
+      return record;
+    });
     totalEvents += events.length;
     if (totalEvents > 200000) throw new Error('Too many events');
     reports.push({ registration, events });
@@ -161,9 +211,16 @@ export async function importReport(buffer, run, jobs, { kind = 'report', planner
   // A "rerun failed jobs" can reuse a plan and successful worker reports.
   // Keep prior attempts out of the new attempt's measured work.
   const samePlanAttempt = !bootstrap?.attemptId || String(bootstrap.attemptId) === String(run.runAttempt);
-  if (samePlanAttempt && !planner)
-    append('plan/', planning, null, normalizeManifest(manifest, { now: ms(planning.finishedAt), planId }));
-  if (kind === 'dictionary') return reports;
+  const blocks = samePlanAttempt && !existing ? plan.blocks : new Map();
+  if (samePlanAttempt && !planner) {
+    const time = ms(planning.finishedAt);
+    const items = plan.previous
+      ? plan.previous.events.slice(1, -1).map(event => ({ ...event, occurredAtMs: time }))
+      : planEvents(plan, time);
+    append('plan/', planning, null, items);
+    if (plan.digest) reports[0].planDigest = plan.digest;
+  }
+  if (kind === 'dictionary') return { reports, blocks };
   const seen = new Set();
   for (const key of entries.keys()) {
     const match = workerFile.exec(key);
@@ -198,5 +255,5 @@ export async function importReport(buffer, run, jobs, { kind = 'report', planner
     if (results) events.push(...normalizeSnapshot(results, { now: ms(report.finishedAt) }));
     append(path, report, group, events);
   }
-  return reports;
+  return { reports, blocks };
 }

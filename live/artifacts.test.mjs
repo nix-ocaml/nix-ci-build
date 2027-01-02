@@ -1,13 +1,26 @@
 import { test } from 'node:test';
+import { stat } from 'node:fs/promises';
+import { PassThrough } from 'node:stream';
+import { readPlan } from './plan-import.mjs';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
+import { zstdDecompressSync } from 'node:zlib';
 import { ZipFile } from 'yazl';
-import { importReport, matchJob, maxArchiveBytes } from './artifacts.mjs';
+import { importReport, matchJob, maxArchiveBytes, withDownloadedReport } from './artifacts.mjs';
 import { normalizeGithub, startGithubReconciler } from './github-reconcile.mjs';
-import { sharedPlanId } from './normalize.mjs';
+import { normalizeManifest, sharedPlanId } from './normalize.mjs';
+import { packReports } from './evidence.mjs';
 import { Packages } from './packages.mjs';
 import { projectRun } from './project.mjs';
-import { EventStore, runKey } from './store.mjs';
+import { EventStore, normalizeEvent, runKey } from './store.mjs';
+
+// These fixtures fit entirely inline. Larger plans include a separate
+// block map which must be committed atomically with the report.
+async function readSmallReport(...args) {
+  const { reports, blocks } = await importReport(...args);
+  assert.equal(blocks.size, 0);
+  return reports;
+}
 
 const repo = { id: 42, full_name: 'org/repo' };
 const run = {
@@ -153,7 +166,7 @@ test('archive completes a broken stream without changing its cursor or duplicati
   const db = new EventStore(':memory:');
   t.after(() => db.close());
   db.updateGithub(key, gh);
-  const reports = await importReport(await archive(), gh.metadata, gh.jobs);
+  const reports = await readSmallReport(await archive(), gh.metadata, gh.jobs);
   const { registration, events } = reports[1];
   const live = { ...registration, invocationId: 'live' };
   db.register(live);
@@ -179,12 +192,12 @@ test('a fully cached plan survives with no workers, while retries exclude older 
   t.after(() => db.close());
   const zip = await archive({}, { ...manifest, plan: { ...manifest.plan, groups: [] } });
   db.updateGithub(key, gh);
-  db.saveArtifact(key, 11, await importReport(zip, gh.metadata, gh.jobs));
+  db.saveArtifact(key, 11, await readSmallReport(zip, gh.metadata, gh.jobs));
   const detail = projectRun(db, key);
   assert.deepEqual(detail.run.planSummary, { cached: 1, total: 1 });
   assert.equal(detail.jobs[0].metrics.cached, 1);
   assert.equal(detail.jobs.length, 1);
-  assert.deepEqual(await importReport(await archive(), { ...gh.metadata, runAttempt: 2 }, gh.jobs), []);
+  assert.deepEqual(await readSmallReport(await archive(), { ...gh.metadata, runAttempt: 2 }, gh.jobs), []);
 });
 
 test('refreshing an older plan recovers identities once and leaves the workflow evidence intact', async t => {
@@ -193,7 +206,7 @@ test('refreshing an older plan recovers identities once and leaves the workflow 
   t.after(() => db.close());
   db.updateGithub(key, { ...gh, metadata: { ...gh.metadata, workflow: 'CI' }, reportState: 'complete' });
   const zip = await archive({}, { ...manifest, attributes: [{ set: 'test', attr: 'tool', drvPath: 'a.drv' }] });
-  const old = await importReport(zip, gh.metadata, gh.jobs);
+  const old = await readSmallReport(zip, gh.metadata, gh.jobs);
   for (const event of old[0].events) {
     if (event.labels) delete event.labels.dictionaryVersion;
     for (const node of event.derivations || []) delete node.identities;
@@ -227,7 +240,7 @@ test('refreshing an older plan recovers identities once and leaves the workflow 
 });
 
 test('reject unrelated or malformed evidence and ambiguous job names', async () => {
-  const read = (data) => importReport(data, gh.metadata, gh.jobs);
+  const read = (data) => readSmallReport(data, gh.metadata, gh.jobs);
   await assert.rejects(read(await archive({ 'plan/bootstrap.json': { runId: 'wrong' } })), /Wrong run/);
   await assert.rejects(
     read(await archive({ 'reports/x/workflow-job.json': { ...identity, groupId: 'base' } })),
@@ -243,14 +256,14 @@ test('plan and worker artifacts fill the running matrix before the combined repo
   t.after(() => db.close());
   const running = normalizeGithub({ ...run, status: 'in_progress', conclusion: null }, jobs.slice(0, 2));
   db.updateGithub(key, running);
-  const [planner] = await importReport(await archive({}, manifest, 'plan/'), running.metadata, running.jobs, {
+  const [planner] = await readSmallReport(await archive({}, manifest, 'plan/'), running.metadata, running.jobs, {
     kind: 'plan',
   });
   db.saveArtifact(key, 42, [planner]);
   assert.equal(projectRun(db, key).run.counts.planned, 3);
   const worker = await archive({}, manifest, 'reports/base/');
   const options = { kind: 'worker', planner: db.artifactReports(key, 42)[0], groupId: 'base' };
-  const records = await importReport(worker, running.metadata, running.jobs, options);
+  const records = await readSmallReport(worker, running.metadata, running.jobs, options);
   db.saveArtifact(key, 43, records);
   assert.equal(projectRun(db, key).run.counts.planned, 2);
   assert.equal(projectRun(db, key).run.telemetryStatus, 'receiving');
@@ -259,9 +272,113 @@ test('plan and worker artifacts fill the running matrix before the combined repo
     /Inconsistent/,
   );
   db.updateGithub(key, gh);
-  db.saveArtifact(key, 44, await importReport(await archive(), gh.metadata, gh.jobs));
+  db.saveArtifact(key, 44, await readSmallReport(await archive(), gh.metadata, gh.jobs));
   const detail = projectRun(db, key);
   assert.equal(detail.run.invocationCount, 3);
   assert.equal(detail.jobs.filter((job) => job.id === 'base').length, 1);
   assert.equal(detail.jobs.find((job) => job.id === 'base').metrics.published, 1);
+});
+
+function largePlan() {
+  // Cross both chunk limits. Include numeric output names, mixed Unicode,
+  // aliases and output selection so each affects identity or cache masks.
+  const graph = { ...manifest.graph };
+  for (let i = 0; i < 300; i++) {
+    graph['/nix/store/' + i + '.drv'] = {
+      name: 'café–' + i, system: 'linux', outputs: { out: 'default', 12: 'a', 3: 'b' },
+      inputDrvs: { 'a.drv': ['out'], 'lib.drv': ['lib', 'dev'] },
+      attrs: i > 150 ? ['αβ'.repeat(450), 'xyz'.repeat(300)] : [],
+      env: { password: 'unrelated fixture data' },
+    };
+  }
+  return {
+    version: 1, graph, plan: {
+      ...manifest.plan,
+      requests: ['x', 'y'].map(id => ({ id, ...manifest.plan.requests[0] })),
+    },
+    cachedPaths: manifest.cachedPaths,
+    attributes: [{ set: 'x', attr: '', drvPath: 'a.drv' }, { set: 'y', attr: 'alias', drvPath: 'a.drv' }],
+    runners: { linux: 'ubuntu-latest' },
+  };
+}
+
+test('Rust archive ingestion matches live plan identity, matrix, cache masks, timelines and graph blocks', async () => {
+  for (const plan of [largePlan(), {
+    ...manifest, graph: { 'a.drv': { outputs: { out: 'a' }, attrs: ['愛'.repeat(800), '愛'.repeat(800)] } },
+  }]) {
+    const { reports, blocks } = await importReport(await archive({}, plan, 'plan/'), gh.metadata, gh.jobs, { kind: 'plan' });
+    const [actual] = reports;
+    const now = report.finishedAt * 1000;
+    const items = normalizeManifest(plan, { now }).map((event, i) => normalizeEvent({ ...event, sequence: i + 2 }));
+    const expected = packReports([{
+      ...actual,
+      events: [actual.events[0], ...items, actual.events.at(-1)],
+    }]);
+    const packed = packReports(reports, blocks);
+    assert.equal(actual.registration.job.planId, sharedPlanId(plan));
+    assert.equal(packed.headers, expected.headers);
+    assert.deepEqual(packed.timelines, expected.timelines);
+    assert.deepEqual([...packed.blocks.keys()], [...expected.blocks.keys()]);
+    for (const [id, compressed] of packed.blocks) {
+      assert.ok(zstdDecompressSync(compressed).equals(zstdDecompressSync(expected.blocks.get(id))), 'block ' + id);
+    }
+  }
+});
+
+test('a combined archive can reuse only a matching planner and still checks job ownership', async t => {
+  const db = new EventStore(':memory:');
+  t.after(() => db.close());
+  db.updateGithub(key, gh);
+  const plan = largePlan();
+  const first = await importReport(await archive({}, plan, 'plan/'), gh.metadata, gh.jobs, { kind: 'plan' });
+  db.savePreparedArtifact(key, 'plan', packReports(first.reports, first.blocks));
+  const [previous] = db.artifactReports(key, 'plan');
+  assert.match(previous.planDigest, /^[a-f0-9]{64}$/);
+  const read = data => importReport(data, gh.metadata, gh.jobs, { previous });
+  const same = await archive({}, plan);
+  const reused = await read(same);
+  assert.equal(reused.blocks.size, 0);
+  const full = await importReport(same, gh.metadata, gh.jobs);
+  assert.ok(full.blocks.size > 0);
+  assert.deepEqual(reused.reports, full.reports);
+  const unrelated = structuredClone(previous);
+  unrelated.registration.run.runAttempt++;
+  assert.ok((await importReport(same, gh.metadata, gh.jobs, { previous: unrelated })).blocks.size > 0);
+  const changed = await read(await archive({}, { ...plan, cachedPaths: [] }));
+  assert.ok(changed.blocks.size > 0);
+  assert.notEqual(changed.reports[0].registration.job.planId, previous.registration.job.planId);
+  await assert.rejects(read(await archive({ 'plan/workflow-job.json': { ...identity, checkRunId: '999' } }, plan)),
+    /Unrecognized job/);
+});
+
+test('a malformed plan never commits a partial batch or falls back to another parser', async () => {
+  const plan = largePlan();
+  // The importer can already have emitted compressed blocks when a late
+  // derivation fails validation.
+  plan.graph['bad.drv'] = { system: 'x'.repeat(129) };
+  await assert.rejects(importReport(await archive({}, plan, 'plan/'), gh.metadata, gh.jobs, { kind: 'plan' }));
+  for (const data of ['{}', '{"version":1,"graph":{},"graph":{},"plan":{"groups":[]}}', '{"graph":']) {
+    const zip = await archive({ 'plan/execution-plan.json': data });
+    await assert.rejects(importReport(zip, gh.metadata, gh.jobs));
+  }
+});
+
+test('cancelling an incomplete manifest stops the importer and discards the private download', async () => {
+  const controller = new AbortController();
+  let path;
+  const fetchImpl = async url => url === 'https://storage.example/zip'
+    ? new Response('fixture')
+    : new Response(null, { status: 302, headers: { location: 'https://storage.example/zip' } });
+  const options = { id: 7, api: 'https://api.example', repository: 'org/repo', bearer: 'token',
+    signal: controller.signal, fetchImpl };
+  await assert.rejects(withDownloadedReport(options, async archive => {
+    path = archive;
+    assert.equal((await stat(path)).mode & 0o077, 0);
+    const input = new PassThrough();
+    const reading = readPlan(input, controller.signal);
+    input.write('{"version":1,"graph":{');
+    controller.abort();
+    return reading;
+  }), { name: 'AbortError' });
+  await assert.rejects(stat(path), { code: 'ENOENT' });
 });
