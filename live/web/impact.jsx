@@ -229,8 +229,8 @@ function Rows({ data, page, open }) {
                 onClick={() => open(item)}
               >
                 <span className="pkg-name">
-                  <strong>{attr}</strong>
-                  <code>{set}</code>
+                  <strong>{attr || set}</strong>
+                  <code>{attr ? set : "Direct flake output"}</code>
                   {selectorChanges && <code>{selectorChanges}</code>}
                 </span>
                 <Badge

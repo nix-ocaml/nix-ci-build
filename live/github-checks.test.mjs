@@ -28,9 +28,10 @@ function fixture(t) {
     const invocationId = 'planner-' + id;
     const { runKey } = store.register({ invocationId, run, job: { jobId: 'plan', kind: 'planner' } });
     const events = normalizeManifest({
-      attributes: [{ set: 'a', attr: 'example', flake: 'https://hidden@example.com', drvPath }],
+      attributes: [{ set: 'a', attr: 'example', flake: 'https://hidden@example.com', drvPath },
+        { set: 'a.example', attr: '', drvPath }],
       graph: { [drvPath]: { name: 'example', system: 'linux', inputDrvs: { input: ['dev'] }, outputs: { out: 'o', dev: 'd' } } },
-      plan: { groups: [], requests: [{ id: 'a', roots: [{ drvPath, outputs: ['out'] }] }] }, cachedPaths: ['o'],
+      plan: { groups: [], requests: ['a', 'a.example'].map(id => ({ id, roots: [{ drvPath, outputs: ['out'] }] })) }, cachedPaths: ['o'],
     }).map((event, i) => ({ ...event, sequence: i+1 }));
     const { requestSerialize, requestDeserialize } = ReportingService.Publish;
     store.append(requestDeserialize(requestSerialize({ invocationId, streamId: 'planner', events })));
@@ -64,7 +65,10 @@ function fixture(t) {
 test('protobuf preserves output selectors and identities without arbitrary flake URLs', async t => {
   const { run, packages, drvPath, base } = fixture(t);
   const result = await packages.query(run, new URLSearchParams({ package: drvPath, baseline: base.run.id }));
-  assert.deepEqual(result.package.identities, [{ set: 'a', attr: 'example', outputs: ['out'] }]);
+  assert.deepEqual(result.package.identities, [
+    { set: 'a', attr: 'example', outputs: ['out'] },
+    { set: 'a.example', attr: '', outputs: ['out'] },
+  ]);
   assert.deepEqual(result.package.outputNames, ['out', 'dev']);
   assert.deepEqual(result.package.inputOutputs, [{ outputs: ['dev'] }]);
   assert.equal(result.baseline.match, 'identity');

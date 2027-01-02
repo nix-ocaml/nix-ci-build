@@ -152,7 +152,7 @@ function derivation(value) {
     system: text(value.system, 'derivation system', 128),
     identities: identities?.length ? identities.map(item => compact({
       set: text(item?.set, 'package set', 1024, true),
-      attr: text(item?.attr, 'package attribute', 1024, true),
+      attr: item?.attr === '' ? '' : text(item?.attr, 'package attribute', 1024, true),
       outputs: strings(item.outputs, 'requested outputs'),
     })) : undefined,
     outputNames: outputNames?.length ? outputNames : undefined,

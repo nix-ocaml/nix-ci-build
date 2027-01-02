@@ -42,7 +42,7 @@ function requests(view) {
     if (!row.attributes?.length) continue;
     if (row.identities?.length !== row.attributes.length) return null;
     for (const [i, { set, attr, outputs }] of row.identities.entries()) {
-      if (!set || !attr || row.attributes[i] !== attr) return null;
+      if (!set || typeof attr !== 'string' || row.attributes[i] !== (attr || set)) return null;
       const key = JSON.stringify([set, attr]);
       const existing = entries.get(key);
       if (existing && (existing.row !== row || !sameOutputs(existing.outputs, outputs))) return null;

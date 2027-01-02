@@ -97,15 +97,17 @@ export function normalizeManifest(manifest, { source = 'execution-plan.json', no
   const requests = new Map((manifest.plan.requests || []).map(request =>
     [request.id, new Map((request.roots || []).map(root => [root.drvPath, root.outputs]))]));
   for (const { drvPath, attr, set } of manifest.attributes || []) {
-    if (!drvPath || !attr) continue;
+    // An empty attribute selects a flake reference that is itself a
+    // derivation. Keep the empty key distinct from any named child.
+    if (!drvPath || typeof attr !== 'string' || (!attr && !set)) continue;
     if (!attributes.has(drvPath)) attributes.set(drvPath, []);
-    attributes.get(drvPath).push(attr);
+    attributes.get(drvPath).push(attr || set);
     // Never truncate identity keys or send arbitrary flake URLs (which can
     // include credentials). Keep the set's requested outputs for each alias.
-    if (typeof set !== 'string' || !set || set.length > 1024 || typeof attr !== 'string' || attr.length > 1024) continue;
+    if (typeof set !== 'string' || !set || set.length > 1024 || attr.length > 1024) continue;
     if (!identities.has(drvPath)) identities.set(drvPath, []);
     const outputs = requests.get(set)?.get(drvPath);
-    identities.get(drvPath).push(compact({ set, attr, outputs: outputs && strings(outputs) }));
+    identities.get(drvPath).push({ set, attr, ...compact({ outputs: outputs && strings(outputs) }) });
   }
   const matrixJobs = manifest.plan.groups.map(group => ({
     id: text(group.id), name: strings(group.consumers).join(' / ') || text(group.id),

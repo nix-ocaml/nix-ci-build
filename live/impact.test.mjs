@@ -50,6 +50,18 @@ function setup(t, existing) {
   return { plan, impact };
 }
 
+test('a flake selecting one derivation has an empty attribute and a stable set key', async t => {
+  const { plan, impact } = setup(t);
+  const base = plan(1, [['checks.linux.first', '', 'old'], ['checks.linux.second', '', 'other']]);
+  const head = plan(2, [['checks.linux.first', '', 'new'], ['checks.linux.second', '', 'other']]);
+  const report = await impact(head, base);
+  assert.equal(report.complete, true);
+  assert.equal(report.summary.total, 2);
+  assert.equal(report.summary.changed, 1);
+  assert.equal(report.items[0].set, 'checks.linux.first');
+  assert.equal(report.items[0].attr, '');
+});
+
 test('impact counts moved aliases once per current root across package sets and measures recorded fan-out', async t => {
   const { plan, impact } = setup(t);
   const base = plan(1, [
@@ -123,7 +135,7 @@ test('older, ambiguous or missing identities do not fabricate changes or generat
   const base = plan(1, [['s', 'tool', 'base']]);
   const legacy = plan(2, [[undefined, 'tool', 'base']]);
   const ambiguous = plan(3, [['s', 'tool', 'a'], ['s', 'tool', 'b']]);
-  const partial = plan(4, [['s', '', 'missing']]);
+  const partial = plan(4, [['s', undefined, 'missing']]);
   assert.equal((await impact(legacy, base)).same, 1);
   for (const [head, baseline] of [[legacy, base], [ambiguous, base], [partial, base], [legacy, null]]) {
     const report = await impact(head, baseline);

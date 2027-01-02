@@ -456,10 +456,10 @@ export default function PackageDetail({
               <button
                 className="pkg-path"
                 key={i}
-                onClick={() => byName(attribute)}
+                onClick={() => byName(attribute || set)}
               >
                 <code>
-                  {set && set + "."}
+                  {set && (attribute ? set + "." : set)}
                   {attribute}
                   {outputs?.length ? "^" + outputs.join(",") : ""}
                 </code>
