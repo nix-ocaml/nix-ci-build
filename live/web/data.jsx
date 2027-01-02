@@ -351,7 +351,9 @@ export function useLiveData(
       return;
     }
     setConnection("connecting");
+    let lastSignal = 0;
     const schedule = () => {
+      lastSignal = Date.now();
       if (state.paused) {
         setPending(true);
         return;
@@ -384,7 +386,11 @@ export function useLiveData(
       setConnection("reconnecting");
       refresh(true);
     });
-    const poll = setInterval(() => refresh(true), 15000);
+    // The collector already sends liveness notifications every 15 seconds.
+    // Poll only as a fallback when notifications stop arriving.
+    const poll = setInterval(() => {
+      if (Date.now() - lastSignal > 20000) refresh(true);
+    }, 15000);
     const visible = () => {
       if (document.visibilityState === "visible") refresh(true);
     };

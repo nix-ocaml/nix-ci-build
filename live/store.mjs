@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import * as sqlite from 'node:sqlite';
+import { packEvent, packReports, readTimeline, saveBlocks, saveEvidence } from './evidence.mjs';
 
 const Database = sqlite.Database || sqlite.DatabaseSync;
 export const MAX_BATCH_BYTES = 4 * 1024 * 1024;
@@ -173,7 +174,7 @@ export function normalizeEvent(value) {
     if (typeof value.terminal !== 'boolean') throw new StoreError('Invalid terminal flag');
     event.terminal = value.terminal;
   }
-  if (Buffer.byteLength(encode(event)) > 1024 * 1024) throw new StoreError('Event exceeds 1 MiB');
+  if (Buffer.byteLength(JSON.stringify(event)) > 1024 * 1024) throw new StoreError('Event exceeds 1 MiB');
   return event;
 }
 
@@ -215,6 +216,7 @@ export class EventStore {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new Database(path, { timeout: 5000 });
     this.now = now;
+    this.completedSummaries = new Map();
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
@@ -248,6 +250,14 @@ export class EventStore {
         registered_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
       ) STRICT;
       CREATE UNIQUE INDEX IF NOT EXISTS runs_identity ON runs(repository_id, run_id, run_attempt) WHERE repository_id IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS graph_blocks (
+        id TEXT PRIMARY KEY, data BLOB, remote TEXT,
+        CHECK(data IS NOT NULL OR remote IS NOT NULL)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS graph_pending ON graph_blocks(id) WHERE data IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS artifact_timelines (
+        id TEXT PRIMARY KEY, data BLOB NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS artifact_reports (
         run_key TEXT NOT NULL REFERENCES runs(run_key), artifact_id TEXT NOT NULL, reports TEXT NOT NULL,
         PRIMARY KEY(run_key, artifact_id)
@@ -275,7 +285,9 @@ export class EventStore {
   }
 
   get revision() { return this.db.prepare("SELECT value FROM metadata WHERE key = 'revision'").get().value; }
-  bumpRevision() {
+  bumpRevision(runId) {
+    if (runId) this.completedSummaries.delete(runId);
+    else this.completedSummaries.clear();
     this.db.prepare("UPDATE metadata SET value = value + 1 WHERE key = 'revision'").run();
     return this.revision;
   }
@@ -295,7 +307,7 @@ export class EventStore {
       if (existing) return { invocationId: registration.invocationId, runKey: existing.run_key, revision: this.revision, changed: false };
       const { runId: key } = this._upsertRun(registration.run, { overwrite: false });
       this.db.prepare('INSERT INTO invocations (id, run_key, registration, registered_at) VALUES (?, ?, ?, ?)').run(registration.invocationId, key, json, this.now());
-      return { invocationId: registration.invocationId, runKey: key, revision: this.bumpRevision(), changed: true };
+      return { invocationId: registration.invocationId, runKey: key, revision: this.bumpRevision(key), changed: true };
     });
   }
 
@@ -309,7 +321,7 @@ export class EventStore {
     const streamId = text(input?.streamId, 'streamId', 256, true);
     if (!Array.isArray(input.events) || input.events.length > 512) throw new StoreError('Batch must contain at most 512 events');
     const events = input.events.map(normalizeEvent);
-    if (Buffer.byteLength(encode(events)) > MAX_BATCH_BYTES) throw new StoreError('Batch exceeds 4 MiB');
+    if (Buffer.byteLength(JSON.stringify(events)) > MAX_BATCH_BYTES) throw new StoreError('Batch exceeds 4 MiB');
     return this.transaction(() => {
       const invocation = this.invocation(invocationId);
       if (!invocation) throw new StoreError('Register invocation before publishing', 'NOT_FOUND');
@@ -319,11 +331,14 @@ export class EventStore {
       let inserted = 0;
       const receivedAt = this.now();
       const insert = this.db.prepare('INSERT INTO events (invocation_id, stream_id, sequence, received_at, event) VALUES (?, ?, ?, ?, ?)');
+      const blocks = new Map();
       for (const event of events) {
-        const json = encode(event);
+        const json = encode(packEvent(event, blocks));
         if (event.sequence <= lastSequence) {
           const previous = this.db.prepare('SELECT event FROM events WHERE invocation_id = ? AND stream_id = ? AND sequence = ?').get(invocationId, streamId, event.sequence);
-          if (!previous || previous.event !== json) throw new StoreError('Conflicting duplicate event', 'ALREADY_EXISTS', { lastSequence: committedThrough });
+          // A retry can arrive while a legacy inline dictionary is being migrated.
+          if (!previous || (previous.event !== json && previous.event !== encode(event)))
+            throw new StoreError('Conflicting duplicate event', 'ALREADY_EXISTS', { lastSequence: committedThrough });
           continue;
         }
         if (event.sequence !== lastSequence + 1) throw new StoreError(`Event sequence gap: expected ${lastSequence + 1}`, 'FAILED_PRECONDITION', { lastSequence: committedThrough, expectedSequence: lastSequence + 1 });
@@ -331,8 +346,11 @@ export class EventStore {
         lastSequence = event.sequence;
         inserted += 1;
       }
-      if (inserted) this.db.prepare('UPDATE streams SET last_sequence = ? WHERE invocation_id = ? AND id = ?').run(lastSequence, invocationId, streamId);
-      return { lastSequence, runKey: invocation.runKey, revision: inserted ? this.bumpRevision() : this.revision, changed: inserted > 0 };
+      if (inserted) {
+        saveBlocks(this.db, blocks);
+        this.db.prepare('UPDATE streams SET last_sequence = ? WHERE invocation_id = ? AND id = ?').run(lastSequence, invocationId, streamId);
+      }
+      return { lastSequence, runKey: invocation.runKey, revision: inserted ? this.bumpRevision(invocation.runKey) : this.revision, changed: inserted > 0 };
     });
   }
 
@@ -406,7 +424,7 @@ export class EventStore {
   upsertRun(metadata) {
     return this.transaction(() => {
       const result = this._upsertRun(metadata);
-      return { ...result, revision: result.changed ? this.bumpRevision() : this.revision };
+      return { ...result, revision: result.changed ? this.bumpRevision(result.runId) : this.revision };
     });
   }
 
@@ -433,7 +451,7 @@ export class EventStore {
         || (snapshot.run?.attempt != null && Number(snapshot.run.attempt) !== identity.runAttempt)) throw new StoreError('GitHub snapshot belongs to a different workflow attempt');
       const result = this._upsertRun({ ...identity, ...snapshot.metadata, runId: identity.runId, runAttempt: identity.runAttempt });
       const changed = this._updateGithub(result.runId, snapshot) || result.changed;
-      return { ...result, changed, revision: changed ? this.bumpRevision() : this.revision };
+      return { ...result, changed, revision: changed ? this.bumpRevision(result.runId) : this.revision };
     });
   }
 
@@ -453,7 +471,7 @@ export class EventStore {
       const changed = snapshot ? this._updateGithub(result.runId, snapshot) || result.changed : result.changed;
       this.db.prepare('INSERT INTO github_deliveries (id, event, digest, run_key, received_at) VALUES (?, ?, ?, ?, ?)')
         .run(deliveryId, event, digest, result.runId, this.now());
-      return { ...result, duplicate: false, changed, revision: changed ? this.bumpRevision() : this.revision };
+      return { ...result, duplicate: false, changed, revision: changed ? this.bumpRevision(result.runId) : this.revision };
     });
   }
 
@@ -464,19 +482,34 @@ export class EventStore {
   }
 
   saveArtifact(runId, id, reports) {
+    return this.savePreparedArtifact(runId, id, packReports(reports));
+  }
+
+  savePreparedArtifact(runId, id, prepared) {
     return this.transaction(() => {
-      const result = this.db.prepare('INSERT OR IGNORE INTO artifact_reports VALUES (?, ?, ?)').run(runId, String(id), encode(reports));
+      const result = this.db.prepare('INSERT OR IGNORE INTO artifact_reports VALUES (?, ?, ?)').run(runId, String(id), prepared.headers);
+      if (result.changes) saveEvidence(this.db, prepared);
       const changed = result.changes > 0;
       if (changed) this.db.prepare('UPDATE runs SET updated_at = ? WHERE run_key = ?').run(this.now(), runId);
-      return { runId, runKey: runId, changed, revision: changed ? this.bumpRevision() : this.revision };
+      return { runId, runKey: runId, changed, revision: changed ? this.bumpRevision(runId) : this.revision };
     });
   }
 
-  artifactReports(runId, id) {
+  artifactHeaders(runId, id) {
     const rows = id === undefined
       ? this.db.prepare('SELECT reports FROM artifact_reports WHERE run_key = ?').all(runId)
       : this.db.prepare('SELECT reports FROM artifact_reports WHERE run_key = ? AND artifact_id = ?').all(runId, String(id));
     return rows.flatMap(row => JSON.parse(row.reports));
+  }
+
+  artifactEvents(report) {
+    return readTimeline(this.db, report);
+  }
+
+  artifactReports(runId, id) {
+    return this.artifactHeaders(runId, id).map(report => ({
+      registration: report.registration, events: this.artifactEvents(report),
+    }));
   }
 
   github(runId) {

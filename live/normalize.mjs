@@ -22,7 +22,41 @@ const chunks = (values, size = 128) => {
 };
 
 export function sharedPlanId(manifest) {
-  return `plan-${createHash('md5').update(JSON.stringify(canonical(manifest))).digest('hex')}`;
+  // Stream the top two levels of the canonical JSON. One graph can contain
+  // tens of thousands of nodes. Never build a second complete graph and
+  // serialized copy just to identify a plan.
+  const hash = createHash('md5');
+  let pending = '';
+  function write(value, depth) {
+    if (depth === 2 || !value || typeof value !== 'object') {
+      pending += JSON.stringify(canonical(value));
+      if (pending.length >= 65536) { hash.update(pending); pending = ''; }
+      return;
+    }
+    if (Array.isArray(value)) {
+      pending += '[';
+      for (let i = 0; i < value.length; i++) {
+        if (i) pending += ',';
+        write(value[i] ?? null, depth + 1);
+      }
+      pending += ']';
+    } else {
+      // Object enumeration puts integer keys first, even after sorting.
+      const sorted = Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+      pending += '{';
+      let first = true;
+      for (const key of Object.keys(sorted)) {
+        if (sorted[key] === undefined) continue;
+        if (!first) pending += ',';
+        first = false;
+        pending += JSON.stringify(key) + ':';
+        write(sorted[key], depth + 1);
+      }
+      pending += '}';
+    }
+  }
+  write(manifest, 0);
+  return `plan-${hash.update(pending).digest('hex')}`;
 }
 
 export function sourceLabels(raw, source, sequence) {
@@ -41,9 +75,9 @@ function derivation(node, drvPath = node.drvPath, attributes = node.attrs) {
   });
 }
 
-export function normalizeManifest(manifest, { source = 'execution-plan.json', now = Date.now() } = {}) {
+export function normalizeManifest(manifest, { source = 'execution-plan.json', now = Date.now(), planId } = {}) {
   if (!manifest?.plan?.groups || !manifest.graph) return [];
-  const planId = sharedPlanId(manifest);
+  planId ??= sharedPlanId(manifest);
   const groups = new Map(manifest.plan.groups.map(group => [group.id, group]));
   const stages = new Map();
   const stage = (id, seen = new Set()) => {

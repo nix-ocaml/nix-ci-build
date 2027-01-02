@@ -6,6 +6,8 @@ import { grpc, ReportingService } from './protocol.mjs';
 import { AuthenticationError, AuthorizationError, authConfigFromEnv, createAuthenticator } from './auth.mjs';
 import { EventStore, normalizeRegistration, StoreError } from './store.mjs';
 import { projectRun, projectRuns } from './project.mjs';
+import { compactLegacy } from './evidence.mjs';
+import { graphStorageFromEnv, readBlock, startOffload } from './graph-storage.mjs';
 import { runKeyFromPath, runPath } from './run-links.mjs';
 import { startGithubReconciler } from './github-reconcile.mjs';
 import { GithubSync, startGithubMaintenance } from './github-sync.mjs';
@@ -30,6 +32,7 @@ export function collectorConfigFromEnv(env = process.env) {
     grpcPort: port(env.NIX_CI_LIVE_GRPC_PORT, 50051),
     auth: authConfigFromEnv(env),
     githubToken: env.NIX_CI_LIVE_GITHUB_TOKEN,
+    graphStorage: graphStorageFromEnv(env),
     githubApp: githubAppConfigFromEnv(env),
     staticDirectory: resolve(HERE, 'dist'),
   };
@@ -54,7 +57,8 @@ export async function startCollector(config = collectorConfigFromEnv()) {
     throw new Error('External listeners require GitHub access mode, HTTPS and OIDC');
   }
   const now = config.now || (() => Date.now());
-  const store = new EventStore(config.databasePath || resolve(HERE, 'data/events.sqlite'), { now });
+  const databasePath = config.databasePath || resolve(HERE, 'data/events.sqlite');
+  const store = new EventStore(databasePath, { now });
   let app;
   let authenticate;
   try {
@@ -70,6 +74,11 @@ export async function startCollector(config = collectorConfigFromEnv()) {
   } catch (error) { store.close(); throw error; }
   const staticDirectory = resolve(config.staticDirectory || resolve(HERE, 'dist'));
   const staleAfterMs = config.staleAfterMs ?? 90_000;
+  const background = new AbortController();
+  const compacting = compactLegacy(store, databasePath, background.signal).catch(() => {
+    if (!background.signal.aborted) (config.onWarning || console.warn)('Graph compaction interrupted. Retrying on next startup.');
+  });
+  const stopOffload = startOffload(store.db, config.graphStorage, config.onWarning);
   const clients = new Set();
   const pendingHttp = new Set();
   const pendingRpc = new Set();
@@ -191,6 +200,9 @@ export async function startCollector(config = collectorConfigFromEnv()) {
         response.on('close', () => clients.delete(client));
         return;
       }
+      // Never project the legacy multi-MB copies while the background
+      // migration is packing them. Health, webhooks and ingestion stay live.
+      if (url.pathname === '/api/runs' || url.pathname.startsWith('/api/runs/')) await compacting;
       if (url.pathname === '/api/runs') {
         const viewer = await service.viewer(request);
         // Filter before projecting: unauthorized runs must not be rendered or
@@ -208,6 +220,19 @@ export async function startCollector(config = collectorConfigFromEnv()) {
         const run = store.run(runId);
         const allowed = !viewer.repositoryIds || (run && viewer.repositoryIds.has(String(run.repositoryId)));
         const report = allowed ? projectRun(store, runId, { now: now(), staleAfterMs }) : null;
+        if (url.searchParams.has('derivations')) {
+          const id = url.searchParams.get('derivations');
+          // A digest alone grants no access, even when blocks are shared.
+          if (!report?.derivationBlocks.some(block => block.id === id)) {
+            json(response, 404, { error: 'Graph block not found' }); return;
+          }
+          try {
+            const data = await readBlock(store.db, config.graphStorage, id, background.signal);
+            response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            response.end(data);
+          } catch { json(response, 503, { error: 'Graph block unavailable' }); }
+          return;
+        }
         json(response, report ? 200 : 404, report || { error: 'Run not found' }); return;
       }
       if (url.pathname.startsWith('/api/')) { json(response, 404, { error: 'Endpoint not found' }); return; }
@@ -278,11 +303,12 @@ export async function startCollector(config = collectorConfigFromEnv()) {
     closing = true;
     stopping = (async () => {
       clearInterval(timer);
+      background.abort();
       const stopReading = stopReconciler();
       for (const client of clients) client.response.end();
       clients.clear();
       await Promise.all([
-        stopReading, stopMaintenance(),
+        stopReading, stopMaintenance(), stopOffload(), compacting,
         new Promise(resolveClose => { http.close(resolveClose); http.closeAllConnections(); }),
         new Promise(resolveClose => {
           const timeout = setTimeout(() => { rpc.forceShutdown(); resolveClose(); }, 5000);
@@ -312,9 +338,13 @@ export async function startCollector(config = collectorConfigFromEnv()) {
     }, config.livenessIntervalMs ?? 15_000);
     timer.unref();
     if (app) stopMaintenance = startGithubMaintenance({ app, sync, onAccessChange, onWarning: config.onWarning });
-    stopReconciler = startGithubReconciler({ store, sync, now, onChange, token: app ? undefined : config.githubToken,
-      ...(app ? { tokenProvider: identity => app.installationToken(identity), isRepositoryConnected: identity => app.isRepositoryConnected(identity), listRepositories: () => app.connectedRepositories() } : {}),
-      intervalMs: config.githubIntervalMs, onWarning: config.onWarning, fetchImpl: config.githubFetch,
+    // Bound peak memory on the shared Fly machine to one large archive at a time.
+    void compacting.then(() => {
+      if (closing) return;
+      stopReconciler = startGithubReconciler({ store, sync, now, onChange, token: app ? undefined : config.githubToken,
+        ...(app ? { tokenProvider: identity => app.installationToken(identity), isRepositoryConnected: identity => app.isRepositoryConnected(identity), listRepositories: () => app.connectedRepositories() } : {}),
+        intervalMs: config.githubIntervalMs, onWarning: config.onWarning, fetchImpl: config.githubFetch,
+      });
     });
     return { httpAddress, grpcAddress, store, close };
   } catch (error) {

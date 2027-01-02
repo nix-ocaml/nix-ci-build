@@ -1,4 +1,5 @@
-import { downloadReport, importReport, maxArchiveBytes } from './artifacts.mjs';
+import { downloadReport, maxArchiveBytes } from './artifacts.mjs';
+import { prepareEvidence } from './evidence.mjs';
 import { normalizeRun, runKey } from './store.mjs';
 
 const API = 'https://api.github.com';
@@ -166,9 +167,9 @@ export function createGithubReader({ token, tokenProvider, isRepositoryConnected
       budget--;
       const buffer = await downloadReport({ api: API, repository, id, bearer, fetchImpl,
         signal: deadline });
-      const records = await importReport(buffer, identity, snapshot.jobs, options);
+      const records = await prepareEvidence({ buffer, run: identity, jobs: snapshot.jobs, options }, signal);
       if (signal.aborted || !await isRepositoryConnected(identity)) return false;
-      const result = store.saveArtifact(identity.id, id, records);
+      const result = store.savePreparedArtifact(identity.id, id, records);
       if (result.changed) onChange(result);
       return true;
     }
@@ -179,7 +180,7 @@ export function createGithubReader({ token, tokenProvider, isRepositoryConnected
         continue;
       }
       if (!set.plan || !await save(set.plan, { kind: 'plan' }) || !set.workers.length) continue;
-      const [planner] = store.artifactReports(identity.id, set.plan);
+      const [planner] = store.artifactHeaders(identity.id, set.plan);
       if (!planner) continue;
       for (const {id,groupId} of set.workers) {
         if (!budget) break;
