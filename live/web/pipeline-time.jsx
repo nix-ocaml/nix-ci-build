@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { duration, safeUrl, shortName } from "./model.js";
 import { clampWindow, timeTicks } from "./timeline-math.js";
-import { categories, pipelineTime } from "./pipeline-time.js";
+import { criticalPath } from "./critical-path.js";
+import { ToolButton } from "./controls.jsx";
+import { categories, pipelineTime, runnerStats } from "./pipeline-time.js";
 import TimelineOverview from "./timeline-overview.jsx";
 import "./pipeline-time.css";
 
@@ -75,13 +77,94 @@ function Breakdown({ row, inspect, focus }) {
   );
 }
 
-export default function PipelineTime({ payload, now, inspect }) {
-  const model = useMemo(() => pipelineTime(payload, now), [payload, now]);
+function PathSummary({
+  analysis,
+  live,
+  onlyPath,
+  togglePath,
+  select,
+  expanded,
+}) {
+  const { path, queued, running, gap, incomplete } = analysis;
+  const single = path.length === 1;
+  return (
+    <div className="pt-path">
+      <div className="pt-path-head">
+        <strong>
+          {single
+            ? live
+              ? "Latest active job"
+              : "Last job"
+            : live
+              ? "Critical path so far"
+              : "Critical path"}
+        </strong>
+        <span>
+          {duration(running)} running · {duration(queued)} queued
+          {gap > 0 && !single && <> · {duration(gap)} outside jobs</>}
+        </span>
+        {incomplete && <span>Partial evidence</span>}
+        <details>
+          <summary>How it’s calculated</summary>
+          <p>
+            Starting with the last job to finish, we follow the prerequisite
+            that finished latest at each fork. The path uses declared
+            dependencies and the reusable workflow’s scheduling rules.
+            Overlapping waits count once. Parallel work and nested Nix steps add
+            no extra time.
+            {single && " No earlier dependency is confirmed for this job."}
+            {incomplete &&
+              " Some intervals or dependencies are missing or inconsistent."}
+          </p>
+        </details>
+        <ToolButton
+          label="Only show path"
+          active={onlyPath}
+          onClick={() => togglePath(!onlyPath)}
+        />
+      </div>
+      <div className="pt-chain">
+        {path.map((row, i) => (
+          <React.Fragment key={row.id}>
+            {i > 0 && <span aria-hidden="true">→</span>}
+            <button
+              aria-pressed={expanded === row.id}
+              onClick={() => select(row)}
+              title={row.gh?.name || row.label}
+            >
+              <i className={`pt-status pt-${row.state}`} />
+              <span>{row.label}</span>
+              <b>{range(row)}</b>
+            </button>
+          </React.Fragment>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default function PipelineTime({
+  payload,
+  now,
+  inspect,
+  onlyPath,
+  togglePath,
+}) {
+  const all = useMemo(() => pipelineTime(payload, now), [payload, now]);
+  const analysis = useMemo(() => criticalPath(all), [all]);
+  const model = useMemo(
+    () =>
+      onlyPath
+        ? { ...all, rows: analysis.path, stats: runnerStats(analysis.path) }
+        : all,
+    [all, analysis, onlyPath],
+  );
   const { start, end, rows } = model;
   const [zoom, setZoom] = useState(null);
   const [expanded, expand] = useState(null);
   const [hover, setHover] = useState(null);
   const [drag, setDrag] = useState(null);
+  const labels = useRef(new Map());
   const axis = useRef(null);
   const tracks = useRef(null);
   const [width, setWidth] = useState(600);
@@ -171,7 +254,8 @@ export default function PipelineTime({ payload, now, inspect }) {
       <div className="pt-head">
         <strong>Workflow timeline</strong>
         <span>
-          {rows.length} jobs · {duration(end - start)}
+          {rows.length} {rows.length === 1 ? "job" : "jobs"} ·{" "}
+          {duration(end - start)}
         </span>
         {showReuse && (
           <span className="pt-summary">
@@ -186,6 +270,23 @@ export default function PipelineTime({ payload, now, inspect }) {
           </div>
         </div>
       </div>
+      {(all.rows.length > 1 || onlyPath) && (
+        <PathSummary
+          analysis={analysis}
+          live={payload.run.finishedAt == null}
+          onlyPath={onlyPath}
+          togglePath={togglePath}
+          expanded={expanded}
+          select={(row) => {
+            const open = expanded !== row.id;
+            expand(open ? row.id : null);
+            if (open) {
+              if (row.end < from || row.start > to) focus(row);
+              labels.current.get(row.id)?.scrollIntoView({ block: "nearest" });
+            }
+          }}
+        />
+      )}
       <TimelineOverview
         compact
         label="Workflow overview and time window"
@@ -235,6 +336,10 @@ export default function PipelineTime({ payload, now, inspect }) {
               >
                 <button
                   className="pt-label"
+                  ref={(node) => {
+                    labels.current.set(row.id, node);
+                    return () => labels.current.delete(row.id);
+                  }}
                   aria-expanded={open}
                   onMouseEnter={() => setHover(null)}
                   onClick={() => expand(open ? null : row.id)}

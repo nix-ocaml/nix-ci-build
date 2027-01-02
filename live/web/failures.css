@@ -1,0 +1,66 @@
+.failure-summary,
+.failure-list {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  color: var(--ui-text);
+}
+.failure-summary,
+.failure-list header,
+.failure-evidence > div,
+.failure-list details > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 10px;
+}
+.failure-summary {
+  background: var(--red-2);
+  color: var(--red-11);
+  border-bottom: 1px solid var(--red-5);
+  padding: 12px 18px;
+}
+.failure-summary span,
+.failure-list header strong {
+  flex: 1 1 150px;
+}
+.failure-list > header,
+.failure-list article {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--ui-border);
+}
+.failure-list p,
+.failure-list summary {
+  margin: 9px 0 0;
+  font-size: 12px;
+  color: var(--ui-text-secondary);
+}
+.failure-evidence {
+  margin-top: 10px;
+  max-height: 220px;
+  overflow: auto;
+}
+.failure-evidence > div {
+  border-left: 2px solid var(--red-8);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  padding: 5px 10px;
+}
+.failure-evidence span {
+  color: var(--ui-text-secondary);
+}
+.failure-evidence code {
+  flex: 1 1 120px;
+}
+.failure-list summary {
+  cursor: pointer;
+  color: var(--report-accent);
+}
+.failure-list details > div {
+  margin-top: 6px;
+}
+.failure-list button {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 26px;
+}

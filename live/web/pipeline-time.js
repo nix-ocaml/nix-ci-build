@@ -74,8 +74,6 @@ export function pipelineTime(
     runners.find(({ job }) => planner(job))?.gh?.completedAt,
   );
   const rows = [];
-  const running = [],
-    waiting = [];
   for (const { job, gh } of runners) {
     const queued = seconds(gh?.createdAt) ?? job?.queuedAt ?? null;
     const started = seconds(gh?.startedAt) ?? job?.startedAt ?? null;
@@ -97,9 +95,6 @@ export function pipelineTime(
       target.push({ kind, name, start: from, end: to, level });
     }
     add(segments, "queue", "Queued for a runner", queued, started ?? end);
-    // Count each runner once, independent of its nested steps and Nix work.
-    if (queued != null) waiting.push({ start: queued, end: started ?? end });
-    if (started != null) running.push({ start: started, end });
     for (const step of gh?.steps || []) {
       if (step.conclusion === "skipped") continue;
       const name = step.name
@@ -155,6 +150,7 @@ export function pipelineTime(
       gh,
       label: label(job, gh),
       system,
+      started,
       start,
       end,
       state,
@@ -176,13 +172,19 @@ export function pipelineTime(
     run.workflowFinishedAt ?? run.finishedAt ?? 0,
     ...rows.map((row) => row.end),
   );
+  return { start, end, rows, stats: runnerStats(rows) };
+}
+
+// Count each runner once, independent of its nested steps and Nix work.
+export function runnerStats(rows) {
   return {
-    start,
-    end,
-    rows,
-    stats: {
-      running: intervalConcurrency(running),
-      queued: intervalConcurrency(waiting),
-    },
+    running: intervalConcurrency(
+      rows
+        .filter((r) => r.started != null)
+        .map((r) => ({ start: r.started, end: r.end })),
+    ),
+    queued: intervalConcurrency(
+      rows.map((r) => ({ start: r.start, end: r.started ?? r.end })),
+    ),
   };
 }
