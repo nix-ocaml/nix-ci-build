@@ -113,10 +113,24 @@ export function normalizeManifest(manifest, { source = 'execution-plan.json', no
   }
   const hits = [...roots.values()].filter(paths => paths.size && [...paths].every(p => cached.has(p))).length;
   const base = { occurredAtMs: now, entityId: planId, labels: { sourceStream: source, planId } };
+  // Cache availability varies between runs of the same graph. Keep it in the
+  // event header so graph blocks still deduplicate. One field per definition,
+  // one character per output in its original order (1 hit, 0 absent, - unused).
+  function planEvent(derivations) {
+    const event = { ...base, kind: 'plan', derivations };
+    if (!roots.size || !Array.isArray(manifest.cachedPaths)) return event;
+    const rootCache = derivations.map(({ drvPath, outputs }) => {
+      const paths = roots.get(drvPath);
+      if (!paths?.size || [...paths].some(path => !path || !outputs.includes(path))) return '';
+      return outputs.map(path => !paths.has(path) ? '-' : cached.has(path) ? '1' : '0').join('');
+    }).join(',');
+    if (rootCache.length <= 2048 && /[01]/.test(rootCache)) event.labels = { ...base.labels, rootCache };
+    return event;
+  }
   return [
     ...(roots.size ? [{ ...base, kind: 'plan_summary', current: hits, total: roots.size }] : []),
     ...chunks(matrixJobs).map(matrixJobs => ({ ...base, kind: 'matrix_plan', matrixJobs })),
-    ...chunks(definitions).map(derivations => ({ ...base, kind: 'plan', derivations })),
+    ...chunks(definitions).map(planEvent),
   ];
 }
 

@@ -277,3 +277,48 @@ test('a completed snapshot does not regress when its start and stop events arriv
     assert.equal(report.jobs[0].metrics.actualBuilds, 1);
   } finally { f.store.close(); }
 });
+
+test('failure evidence stays with the invocation and initial runner time ignores skipped jobs', () => {
+  const f = fixture();
+  try {
+    const id = f.register();
+    f.store.updateGithub(id, {
+      run: { status: 'completed', conclusion: 'failure', startedAt: 1000, updatedAt: 12000 },
+      jobs: [
+        { id: 'skip', conclusion: 'skipped', startedAt: 1000 },
+        { id: 'worker', checkRunId: 'one', startedAt: 3000, conclusion: 'failure' },
+      ],
+    });
+    const drvPath = '/nix/store/pkg.drv';
+    f.append([
+      { kind: 'invocation_start' },
+      { kind: 'job', status: 'failed', drvPath: 'retry.drv' },
+      { kind: 'job', status: 'built', drvPath: 'retry.drv' },
+      { kind: 'job', status: 'failed', drvPath },
+      { kind: 'failure', name: 'pkg', drvPath, phase: 'buildPhase', labels: { sourceType: 'root_failure' } },
+      { kind: 'invocation_finish', status: 'failed', terminal: true },
+    ]);
+    const { run, jobs } = f.report();
+    assert.equal(run.firstRunnerStartedAt, 3);
+    assert.deepEqual(jobs[0].failedPaths, [drvPath]);
+    assert.deepEqual(jobs[0].failures, [
+      { kind: 'root_failure', name: 'pkg', drvPath, phase: 'buildPhase', occurredAt: 10 },
+    ]);
+    assert.deepEqual(projectRuns(f.store, { now: 10000 }).runs[0], run);
+  } finally { f.store.close(); }
+});
+
+test('explicit scheduler blocks remain distinct from missing reports after completion', () => {
+  const f = fixture();
+  try {
+    const id = f.register();
+    f.append([
+      { kind: 'matrix_plan', matrixJobs: [{ id: 'blocked' }, { id: 'missing' }] },
+      { kind: 'blocked', entityId: 'blocked' },
+      { kind: 'invocation_finish', terminal: true, status: 'failed' },
+    ]);
+    f.store.updateGithub(id, { run: { status: 'completed', conclusion: 'failure' } });
+    const statuses = f.report().jobs.map(job => job.status);
+    assert.deepEqual(statuses, ['failed', 'blocked', 'incomplete']);
+  } finally { f.store.close(); }
+});
