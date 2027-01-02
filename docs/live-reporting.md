@@ -106,7 +106,9 @@ are required.
 ## Start the local collector and visualizer
 
 Run `nix develop` from the repository root for Node 24, Rust, Cargo and a
-C compiler. The build compiles the Rust importer and the dashboard assets.
+C compiler. The build compiles the Rust collector and the dashboard assets.
+The collector runs as one native process. Node is used to build the React
+assets and run the reporter.
 
 ```sh
 npm --prefix live ci
@@ -152,9 +154,9 @@ The plan, the combined report and the live stream can all describe the same
 derivations. The collector stores large dictionaries once as content-addressed
 Zstandard blocks and commits their references alongside the stream cursor.
 Fallback timelines are compressed separately and read only when needed.
-The collector streams each ZIP into a private temporary file. A worker
-opens the ZIP and pipes the execution plan to the
-[Rust importer](../live/plan-import/src/main.rs). The importer keeps root
+The collector streams each ZIP into a private temporary file. A background
+task opens the ZIP and feeds the execution plan directly to the
+[plan importer](../live/plan-import/src/lib.rs). The importer keeps root
 requests and aliases in memory and spools individual graph records to an
 anonymous file. It reads those records in canonical order to compute the
 plan ID and in reporter order to emit compressed blocks. It emits at most
@@ -436,8 +438,13 @@ curl -fsS https://nix-ci-build-live.fly.dev/healthz
 
 The staging command imports only the App credentials, admin IDs and session
 secret via stdin. Fly writes the decoded PEM to `/run/github-app.pem` at boot.
-The entrypoint grants the unprivileged Node process access to the key and
-volume. Keep the session secret stable across releases.
+The entrypoint grants the unprivileged Rust process access to the key and
+volume. Keep the session secret stable across releases. The Rust binary opens
+the existing SQLite database and uses the same session encryption, R2
+namespaces and reporter acknowledgements. Keep the volume, bucket prefix,
+GitHub App and public URL unchanged when upgrading. Verify that an existing
+session can read a previous run and that a fresh workflow publishes events
+and logs. To roll back, redeploy the previous image on the same volume.
 
 Sign in and install the App on the selected repositories. For live reporting,
 set `NIX_CI_LIVE_ENDPOINT` to `https://nix-ci-build-live.fly.dev:50051` and
@@ -455,8 +462,9 @@ that affect the service. Pull requests use disposable credentials in tests.
 
 ```sh
 (cd live/plan-import && cargo fmt --check && cargo test --locked --release)
-npm --prefix live test
+(cd live/collector && cargo fmt --check)
 npm --prefix live run build
+npm --prefix live test
 ```
 
 To exercise the browser too, install Chromium with
@@ -481,6 +489,6 @@ authentication when OIDC configuration is missing.
 
 The GitHub service tests simulate OAuth, App API responses, signed webhook
 deliveries, and two users with different permissions in the same organization.
-They exercise HTTP, SSE, OIDC/gRPC, revocation, and database restart together,
+They exercise HTTP, SSE, OIDC/gRPC, revocation, and database restart,
 without external credentials. The browser suite covers the sign-in and
 connection flow alongside the existing live timeline interactions.

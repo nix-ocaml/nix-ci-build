@@ -3,3 +3,4 @@ plan-import/target/
 dist/
 data/
 .spool/
+collector/target/

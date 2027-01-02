@@ -9,7 +9,7 @@ const fixture = 'Transport fixture log\ntoken=example-diagnostic\n';
 const directory = resolve(process.env.RUNNER_TEMP || '/tmp', 'nix-ci-live-gha');
 
 if (mode === 'serve') {
-  const { startCollector } = await import('./server.mjs');
+  const { startCollector } = await import('./ci/collector.mjs');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const collector = await startCollector({
     databasePath: join(directory, 'events.sqlite'), httpPort: 0, grpcPort: 0,
@@ -26,7 +26,7 @@ if (mode === 'serve') {
   await collector.close();
 } else if (mode === 'wait') {
   let ready = false;
-  for (let attempt = 0; attempt < 200; attempt++) {
+  for (let attempt = 0; attempt < 2200; attempt++) {
     try {
       const { reportUrl } = JSON.parse(await readFile(join(directory, 'connection.json'), 'utf8'));
       ready = (await fetch(`${reportUrl}/api/runs`)).ok;

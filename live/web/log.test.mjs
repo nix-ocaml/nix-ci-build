@@ -131,23 +131,16 @@ test(
   { skip: process.env.NIX_LIVE_BROWSER_TESTS !== "1" },
   async (t) => {
     const { chromium } = await import("playwright");
-    const { startCollector } = await import("../server.mjs");
-    const collector = await startCollector({
-      databasePath: ":memory:",
-      httpPort: 0,
-      grpcPort: 0,
-      auth: { mode: "oidc", audience: "test", repositories: ["test/project"] },
-    });
-    t.after(() => collector.close());
+    const { browserFixture } = await import("../ci/collector.mjs");
+    const collector = await browserFixture(t, "test/project");
     const now = Date.now();
     const path = "/nix/store/" + "1".repeat(32) + "-pkg.drv";
-    const { store } = collector;
-    store.register({
+    await collector.client.register({
       invocationId: "worker",
       run: { repository: "test/project", runId: "7", runAttempt: 1 },
       job: { jobId: "build" },
     });
-    store.append({
+    await collector.client.publish({
       invocationId: "worker",
       streamId: "test",
       events: [

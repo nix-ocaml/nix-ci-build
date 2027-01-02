@@ -7,7 +7,6 @@ license = "BSD-3-Clause"
 
 [dependencies]
 anyhow = "1"
-base64 = "0.22"
 md-5 = "0.10"
 ryu-js = "1"
 serde = "1"

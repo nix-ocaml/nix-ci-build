@@ -67,7 +67,7 @@ impl Serialize for Canonical<'_> {
     }
 }
 
-struct JsNumbers;
+pub struct JsNumbers;
 impl serde_json::ser::Formatter for JsNumbers {
     fn write_f64<W: Write + ?Sized>(&mut self, w: &mut W, n: f64) -> std::io::Result<()> {
         w.write_all(ryu_js::Buffer::new().format(n).as_bytes())

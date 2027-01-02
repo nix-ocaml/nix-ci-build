@@ -3,7 +3,15 @@
 live/*
 !live/package.json
 !live/package-lock.json
-!live/*.mjs
+!live/build-web.mjs
+!live/run-links.mjs
+!live/collector/
+live/collector/*
+!live/collector/Cargo.toml
+!live/collector/Cargo.lock
+!live/collector/build.rs
+!live/collector/src/
+!live/collector/src/**
 !live/plan-import/
 live/plan-import/*
 !live/plan-import/Cargo.toml

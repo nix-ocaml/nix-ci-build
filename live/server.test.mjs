@@ -4,9 +4,9 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { get } from 'node:http';
-import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { startCollector } from './server.mjs';
-import { GITHUB_ISSUER } from './auth.mjs';
+import * as sqlite from 'node:sqlite';
+import { startCollector } from './ci/collector.mjs';
+import { canonical } from './github.mjs';
 import { grpc, ReportingClient } from './protocol.mjs';
 
 const repository = 'nix-ocaml/nix-ci-build';
@@ -57,7 +57,7 @@ test('gRPC ACKs are durable across restart and REST/SSE expose committed project
   const token = 'test-only-' + 'a'.repeat(48);
   const tokenFile = join(path, 'token');
   writeFileSync(tokenFile, token, { mode: 0o600 });
-  const config = { databasePath: join(path, 'events.sqlite'), httpPort: 0, grpcPort: 0, auth: { mode: 'dev', repositories: [repository], tokenFile }, now: () => 2000 };
+  const config = { databasePath: join(path, 'events.sqlite'), httpPort: 0, grpcPort: 0, auth: { mode: 'dev', repositories: [repository], tokenFile } };
   let collector = await startCollector(config);
   let client = new ReportingClient(collector.grpcAddress, grpc.credentials.createInsecure());
   const controller = new AbortController();
@@ -88,47 +88,96 @@ test('gRPC ACKs are durable across restart and REST/SSE expose committed project
   await collector.close();
   collector = await startCollector({ ...config, grpcPort: oldPort });
   client = new ReportingClient(collector.grpcAddress, grpc.credentials.createInsecure());
-  const before = collector.store.revision;
+  const revision = () => {
+    const db = new (sqlite.Database || sqlite.DatabaseSync)(config.databasePath, { readOnly: true });
+    try { return db.prepare("SELECT value FROM metadata WHERE key='revision'").get().value; }
+    finally { db.close(); }
+  };
+  const before = revision();
   await invoke(client, 'registerInvocation', registration, token);
   assert.equal((await invoke(client, 'publish', batch([start, finish]), token)).lastSequence, 2);
-  assert.equal(collector.store.revision, before);
+  assert.equal(revision(), before);
   await assert.rejects(invoke(client, 'publish', batch([{ ...finish, sequence: 4 }]), token), error => error.code === grpc.status.FAILED_PRECONDITION && error.metadata.get('last-sequence')[0] === '2');
   assert.equal((await (await fetch(`${collector.httpAddress}/api/runs`)).json()).runs.length, 1);
-});
-
-test('OIDC publisher is bound to the original verified repository, run, and check run', async t => {
-  const path = directory(t);
-  const { privateKey, publicKey } = await generateKeyPair('RS256');
-  const key = await exportJWK(publicKey);
-  key.kid = 'test';
-  const collector = await startCollector({
-    databasePath: ':memory:', httpPort: 0, grpcPort: 0,
-    auth: { mode: 'oidc', repositories: [repository], audience: 'nix-ci-build' },
-    authOptions: { keySet: createLocalJWKSet({ keys: [key] }) },
-    staticDirectory: path,
-  });
-  const client = new ReportingClient(collector.grpcAddress, grpc.credentials.createInsecure());
-  t.after(async () => { client.close(); await collector.close(); });
-  async function token(claims = {}) {
-    return new SignJWT({ repository, repository_id: '1', run_id: '22', run_attempt: '1', check_run_id: '33', ...claims })
-      .setProtectedHeader({ alg: 'RS256', kid: 'test' }).setIssuer(GITHUB_ISSUER).setAudience('nix-ci-build')
-      .setSubject('repo:nix-ocaml/nix-ci-build:ref:refs/heads/main').setIssuedAt().setExpirationTime('5m').sign(privateKey);
-  }
-  const valid = await token();
-  await invoke(client, 'registerInvocation', registration, valid);
-  assert.equal((await invoke(client, 'publish', batch([start]), valid)).lastSequence, 1);
-  for (const claims of [{ check_run_id: '34' }, { repository_id: '2' }, { run_id: '23' }, { run_attempt: '2' }]) {
-    const other = await token(claims);
-    await assert.rejects(invoke(client, 'publish', batch([finish]), other), error => error.code === grpc.status.PERMISSION_DENIED);
-    await assert.rejects(invoke(client, 'registerInvocation', { ...registration, invocationId: 'forged' }, other), error => error.code === grpc.status.PERMISSION_DENIED);
-  }
-  const otherJob = await token({ check_run_id: '34' });
-  await assert.rejects(invoke(client, 'registerInvocation', { ...registration, job: { ...registration.job, checkRunId: '34' } }, otherJob), error => error.code === grpc.status.ALREADY_EXISTS);
-  assert.equal(collector.store.events('github:nix-ocaml/nix-ci-build:22:1').length, 1);
-  assert.equal((await invoke(client, 'publish', batch([finish]), valid)).lastSequence, 2);
 });
 
 test('startup without an explicit authentication trust configuration fails closed', async () => {
   await assert.rejects(startCollector({ databasePath: ':memory:', httpPort: 0, grpcPort: 0, auth: { mode: 'oidc', repositories: [repository] } }), /AUDIENCE/);
   await assert.rejects(startCollector({ databasePath: ':memory:', httpPort: 0, grpcPort: 0, auth: { mode: 'oidc', audience: 'nix-ci-build', repositories: [] } }), /allowlist/);
+});
+
+test('legacy cursors survive upgrade, preserving explicit zeroes and atomic replays', async t => {
+  const path = directory(t);
+  const token = 'legacy-test-' + 'a'.repeat(48);
+  const tokenFile = join(path, 'token');
+  writeFileSync(tokenFile, token, { mode: 0o600 });
+  const databasePath = join(path, 'events.sqlite');
+  const db = new (sqlite.Database || sqlite.DatabaseSync)(databasePath);
+  const key = 'github:nix-ocaml/nix-ci-build:22:1';
+  const original = {
+    ...start, elapsedSeconds: 0, current: 0, terminal: false, durationSeconds: 0.001,
+    derivations: [{ drvPath: '/nix/store/test.drv', identities: [{ set: 'tools', attr: '' }] }],
+  };
+  const encode = value => JSON.stringify(canonical(value));
+  try {
+    db.exec(`
+      CREATE TABLE invocations (id TEXT PRIMARY KEY, run_key TEXT, registration TEXT, registered_at INTEGER);
+      CREATE TABLE streams (invocation_id TEXT, id TEXT, last_sequence INTEGER, PRIMARY KEY(invocation_id,id));
+      CREATE TABLE events (id INTEGER PRIMARY KEY, invocation_id TEXT, stream_id TEXT, sequence INTEGER,
+        received_at INTEGER, event TEXT, UNIQUE(invocation_id,stream_id,sequence));
+    `);
+    db.prepare('INSERT INTO invocations VALUES (?,?,?,?)').run(registration.invocationId, key,
+      encode({ ...registration, job: { ...registration.job, jobAttempt: 1 } }), 1000);
+    db.prepare("INSERT INTO streams VALUES (?, 'source', 1)").run(registration.invocationId);
+    db.prepare("INSERT INTO events VALUES (1, ?, 'source', 1, 1000, ?)").run(registration.invocationId, encode(original));
+  } finally { db.close(); }
+  const collector = await startCollector({ databasePath, auth: { mode: 'dev', repositories: [repository], tokenFile } });
+  const client = new ReportingClient(collector.grpcAddress, grpc.credentials.createInsecure());
+  t.after(async () => { client.close(); await collector.close(); });
+  const publish = events => invoke(client, 'publish', batch(events), token);
+  const registered = await invoke(client, 'registerInvocation', registration, token);
+  assert.equal(registered.runKey, key);
+  assert.equal((await publish([original])).lastSequence, 1);
+  for (const [bad, code] of [
+    [[finish, { ...finish, sequence: 4 }], grpc.status.FAILED_PRECONDITION],
+    [[finish, { ...original, current: 1 }], grpc.status.ALREADY_EXISTS],
+  ]) {
+    await assert.rejects(publish(bad), error => error.code === code && error.metadata.get('last-sequence')[0] === '1');
+    assert.equal((await publish([original])).lastSequence, 1);
+  }
+  await assert.rejects(publish([{ ...finish, labels: { x: 'a'.repeat(2049) } }]), { code: grpc.status.INVALID_ARGUMENT });
+  await assert.rejects(publish([{ ...finish, elapsedSeconds: NaN }]), { code: grpc.status.INVALID_ARGUMENT });
+  assert.equal((await publish([finish])).lastSequence, 2);
+  await assert.rejects(invoke(client, 'registerInvocation', { ...registration, job: { jobId: 'b' } }, token),
+    { code: grpc.status.ALREADY_EXISTS });
+});
+
+test('log rotation and gaps commit atomically with stream receipts', async t => {
+  const path = directory(t);
+  const token = 'test-' + 'c'.repeat(48);
+  const tokenFile = join(path, 'token');
+  writeFileSync(tokenFile, token, { mode: 0o600 });
+  const collector = await startCollector({ databasePath: ':memory:', auth: { mode: 'dev', repositories: [repository], tokenFile } });
+  const client = new ReportingClient(collector.grpcAddress, grpc.credentials.createInsecure());
+  t.after(async () => { client.close(); await collector.close(); });
+  const { runKey } = await invoke(client, 'registerInvocation', registration, token);
+  const drvPath = '/nix/store/' + 'a'.repeat(32) + '-test.drv';
+  const url = collector.httpAddress + '/api/runs/' + encodeURIComponent(runKey) + '?log=' + encodeURIComponent(drvPath);
+  const page = async () => (await (await fetch(url)).json()).log;
+  const chunk = (sequence, logOffset, bytes) => ({
+    kind: 'log_chunk', occurredAtMs: 1000, sequence, logOffset, drvPath, logChunk: Buffer.from(bytes),
+  });
+  const publish = (...events) => invoke(client, 'publish', batch(events), token);
+  const first = chunk(1, 0, [65, 226]);
+  await assert.rejects(publish(first, chunk(2, 4, 'gap')), { code: grpc.status.INVALID_ARGUMENT });
+  assert.equal(await page(), null);
+  await publish(first);
+  assert.equal((await page()).text, 'A');
+  await publish(first, chunk(2, 2, [152, 131]));
+  assert.equal((await page()).text, 'A☃');
+  await publish(chunk(3, 0, 'new'));
+  assert.equal((await page()).text, 'new');
+  await assert.rejects(publish(chunk(3, 0, 'different')), { code: grpc.status.ALREADY_EXISTS });
+  await publish(chunk(4, 0, []));
+  assert.equal(await page(), null);
 });

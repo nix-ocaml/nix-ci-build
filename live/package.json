@@ -7,12 +7,12 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "npm run build:importer && npm run build:web",
-    "build:importer": "cargo build --locked --release --manifest-path plan-import/Cargo.toml --target-dir plan-import/target",
+    "build": "npm run build:collector && npm run build:web",
+    "build:collector": "cargo build --locked --release --manifest-path collector/Cargo.toml",
     "build:web": "node build-web.mjs",
-    "start": "node server.mjs",
-    "pretest": "npm run build:importer",
-    "test": "node --test *.test.mjs web/*.test.mjs"
+    "start": "./collector/target/release/nix-ci-live",
+    "pretest": "npm run build:collector",
+    "test": "cargo test --locked --release --manifest-path collector/Cargo.toml && node --test *.test.mjs web/*.test.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "6.0.3",
@@ -20,16 +20,12 @@
     "@grpc/proto-loader": "0.8.1",
     "@radix-ui/themes": "3.3.0",
     "@tanstack/react-table": "9.3.8",
-    "aws4fetch": "1.0.20",
-    "jose": "6.3.1",
     "lucide-react": "1.98.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "yauzl": "3.4.0"
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "playwright": "1.66.1",
-    "yazl": "3.3.1"
+    "playwright": "1.66.1"
   }
 }
