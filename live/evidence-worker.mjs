@@ -55,8 +55,8 @@ if (workerData.path) {
   compact(workerData.path);
   parentPort.postMessage(true);
 } else {
-  const { buffer, run, jobs, options } = workerData;
-  const records = await importReport(Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength), run, jobs, options);
-  const result = packReports(records);
+  const { archive, run, jobs, options } = workerData;
+  const { reports, blocks } = await importReport(archive, run, jobs, options);
+  const result = packReports(reports, blocks);
   parentPort.postMessage(result);
 }

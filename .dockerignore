@@ -4,6 +4,12 @@ live/*
 !live/package.json
 !live/package-lock.json
 !live/*.mjs
+!live/plan-import/
+live/plan-import/*
+!live/plan-import/Cargo.toml
+!live/plan-import/Cargo.lock
+!live/plan-import/src/
+!live/plan-import/src/**/*.rs
 !live/web/
 !live/web/**
 !live/Dockerfile

@@ -7,8 +7,11 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "node build-web.mjs",
+    "build": "npm run build:importer && npm run build:web",
+    "build:importer": "cargo build --locked --release --manifest-path plan-import/Cargo.toml --target-dir plan-import/target",
+    "build:web": "node build-web.mjs",
     "start": "node server.mjs",
+    "pretest": "npm run build:importer",
     "test": "node --test *.test.mjs web/*.test.mjs"
   },
   "dependencies": {

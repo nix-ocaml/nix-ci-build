@@ -105,7 +105,8 @@ are required.
 
 ## Start the local collector and visualizer
 
-Use Node 24 or newer (`nix develop` includes it):
+Run `nix develop` from the repository root for Node 24, Rust, Cargo and a
+C compiler. The build compiles the Rust importer and the dashboard assets.
 
 ```sh
 npm --prefix live ci
@@ -151,7 +152,20 @@ The plan, the combined report and the live stream can all describe the same
 derivations. The collector stores large dictionaries once as content-addressed
 Zstandard blocks and commits their references alongside the stream cursor.
 Fallback timelines are compressed separately and read only when needed.
-Archive parsing and existing database compaction run in a worker thread.
+The collector streams each ZIP into a private temporary file. A worker
+opens the ZIP and pipes the execution plan to the
+[Rust importer](../live/plan-import/src/main.rs). The importer keeps root
+requests and aliases in memory and spools individual graph records to an
+anonymous file. It reads those records in canonical order to compute the
+plan ID and in reporter order to emit compressed blocks. It emits at most
+128 derivations per block. The collector checks the job identities and
+commits only after the entire import succeeds.
+
+The combined report often repeats the planner's execution plan. If its
+SHA-256 digest matches the planner artifact for this run and attempt, the
+collector reuses the stored graph and processes the remaining worker
+evidence. A missing digest or changed plan triggers a fresh import.
+The reporter and reusable workflow continue using the same artifact format.
 
 The authenticated run detail API keeps small dictionaries in `derivations`.
 For each entry in `derivationBlocks`, request the same run URL with
@@ -440,6 +454,7 @@ that affect the service. Pull requests use disposable credentials in tests.
 ## Development
 
 ```sh
+(cd live/plan-import && cargo fmt --check && cargo test --locked --release)
 npm --prefix live test
 npm --prefix live run build
 ```

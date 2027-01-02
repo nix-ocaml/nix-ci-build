@@ -553,6 +553,7 @@ export class EventStore {
   artifactReports(runId, id) {
     return this.artifactHeaders(runId, id).map(report => ({
       registration: report.registration, events: this.artifactEvents(report),
+      ...(report.planDigest && { planDigest: report.planDigest }),
     }));
   }
 

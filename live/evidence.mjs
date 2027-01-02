@@ -32,17 +32,16 @@ export function saveBlocks(db, blocks) {
 const lifecycle = new Set(['invocation_start', 'invocation_finish', 'heartbeat', 'plan_summary',
   'queued', 'dispatched', 'completed', 'blocked']);
 
-export function packReports(reports) {
-  const blocks = new Map();
+export function packReports(reports, blocks = new Map()) {
   const timelines = new Map();
-  const headers = reports.map(({ registration, events }) => {
+  const headers = reports.map(({ registration, events, planDigest }) => {
     const packed = events.map(event => packEvent(event, blocks));
     const summary = packed.filter((e, i) => lifecycle.has(e.kind) || e.matrixJobs?.length || i === packed.length - 1);
-    if (summary.length === packed.length) return { registration, events: packed };
+    if (summary.length === packed.length) return { registration, events: packed, planDigest };
     const data = JSON.stringify(canonical(packed));
     const timeline = digest(data);
     timelines.set(timeline, zstdCompressSync(data));
-    return { registration, events: summary, timeline };
+    return { registration, events: summary, timeline, planDigest };
   });
   return { blocks, timelines, headers: JSON.stringify(headers) };
 }
